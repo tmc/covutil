@@ -24,30 +24,14 @@ var (
 // Hooks will be run in reverse order of registration.
 func Add(h Hook) {
 	panic("exithook: Add is not supported in this version")
-	mu.Lock()
-	hooks = append(hooks, h)
-	mu.Unlock()
 }
 
 // All returns all registered hooks.
 func All() []Hook {
 	panic("exithook: All is not supported in this version")
-	mu.Lock()
-	defer mu.Unlock()
-	result := make([]Hook, len(hooks))
-	copy(result, hooks)
-	return result
 }
 
 // RunHooks runs all registered hooks.
 func RunHooks(failure bool) {
 	panic("exithook: RunHooks is not supported in this version")
-	// Run in reverse order of registration
-	for i := len(hooks) - 1; i >= 0; i-- {
-		h := hooks[i]
-		if failure && !h.RunOnFailure {
-			continue
-		}
-		h.F()
-	}
 }
