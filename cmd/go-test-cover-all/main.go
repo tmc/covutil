@@ -12,32 +12,62 @@ import (
 	"strings"
 )
 
-var (
-	verbose  = flag.Bool("v", false, "Verbose output")
-	timeout  = flag.String("timeout", "10m", "Test timeout per package")
-	coverDir = flag.String("coverdir", ".coverage", "Coverage data directory")
-	clean    = flag.Bool("clean", true, "Remove coverage directory before running")
-	include  = flag.String("include", ".", "Regular expression to match module paths to include (e.g., '^(cmd/|exp/)' to test only cmd/ and exp/ subdirectories)")
-)
-
 func main() {
-	flag.Parse()
+	os.Exit(Main())
+}
+
+func Main() int {
+	return MainWithArgs(os.Args[1:])
+}
+
+func MainWithArgs(args []string) int {
+	fs := flag.NewFlagSet("go-test-cover-all", flag.ContinueOnError)
+	
+	var (
+		verbose  = fs.Bool("v", false, "Verbose output")
+		timeout  = fs.String("timeout", "10m", "Test timeout per package")
+		coverDir = fs.String("coverdir", ".coverage", "Coverage data directory")
+		clean    = fs.Bool("clean", true, "Remove coverage directory before running")
+		include  = fs.String("include", ".", "Regular expression to match module paths to include (e.g., '^(cmd/|exp/)' to test only cmd/ and exp/ subdirectories)")
+		help     = fs.Bool("help", false, "Show help")
+	)
+
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: go-test-cover-all [flags]\n")
+		fmt.Fprintf(fs.Output(), "Flags:\n")
+		fs.PrintDefaults()
+	}
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 1
+	}
+
+	if *help {
+		fs.Usage()
+		return 0
+	}
 
 	// Use current directory as root
 	root, err := os.Getwd()
 	if err != nil {
-		log.Fatalf("Failed to get current directory: %v", err)
+		log.Printf("Failed to get current directory: %v", err)
+		return 1
 	}
 
 	// Create coverage directory
 	coverageDir := filepath.Join(root, *coverDir)
 	if *clean {
 		if err := os.RemoveAll(coverageDir); err != nil {
-			log.Fatalf("Failed to remove old coverage directory: %v", err)
+			log.Printf("Failed to remove old coverage directory: %v", err)
+			return 1
 		}
 	}
 	if err := os.MkdirAll(coverageDir, 0755); err != nil {
-		log.Fatalf("Failed to create coverage directory: %v", err)
+		log.Printf("Failed to create coverage directory: %v", err)
+		return 1
 	}
 
 	fmt.Printf("Finding all Go modules under %s...\n", root)
@@ -45,13 +75,15 @@ func main() {
 	// Find all go.mod files
 	modules, err := findGoModules(root)
 	if err != nil {
-		log.Fatalf("Failed to find Go modules: %v", err)
+		log.Printf("Failed to find Go modules: %v", err)
+		return 1
 	}
 
 	// Compile include regexp
 	includeRe, err := regexp.Compile(*include)
 	if err != nil {
-		log.Fatalf("Invalid include regexp: %v", err)
+		log.Printf("Invalid include regexp: %v", err)
+		return 1
 	}
 
 	// Filter modules based on include pattern
@@ -165,7 +197,8 @@ func main() {
 		return nil
 	})
 	if err != nil {
-		log.Fatalf("Failed to walk coverage directory: %v", err)
+		log.Printf("Failed to walk coverage directory: %v", err)
+		return 1
 	}
 
 	if len(coverDirs) > 0 {
@@ -237,7 +270,7 @@ func main() {
 		if err != nil {
 			log.Printf("Warning: Failed to get total coverage: %v", err)
 		} else {
-			coverage := calculateTotalCoverage(string(totalOut))
+			coverage := calculateTotalCoverage(string(totalOut), coverageDir)
 			fmt.Printf("Overall coverage: %.1f%% of statements\n", coverage)
 		}
 	} else {
@@ -249,6 +282,8 @@ func main() {
 		fmt.Printf("\n⚠️  Some tests failed. Coverage data was collected where possible.\n")
 		// Don't exit with error - we still collected coverage data
 	}
+
+	return 0
 }
 
 // findGoModules finds all Go modules under the root directory.
@@ -351,9 +386,9 @@ func hasGoFiles(dir string) bool {
 
 // calculateTotalCoverage gets the total coverage across all packages
 // by using 'go tool covdata func' which provides a total summary
-func calculateTotalCoverage(output string) float64 {
+func calculateTotalCoverage(output string, coverDir string) float64 {
 	// First try to get the total from 'go tool covdata func' output
-	funcOut, err := exec.Command("go", "tool", "covdata", "func", "-i="+*coverDir).Output()
+	funcOut, err := exec.Command("go", "tool", "covdata", "func", "-i="+coverDir).Output()
 	if err == nil {
 		lines := strings.Split(string(funcOut), "\n")
 		for i := len(lines) - 1; i >= 0; i-- {
@@ -385,8 +420,8 @@ func calculateTotalCoverage(output string) float64 {
 
 		// Parse lines like: "github.com/tmc/covutil		coverage: 20.2% of statements"
 		parts := strings.Fields(line)
-		if len(parts) >= 4 && parts[1] == "coverage:" && strings.HasSuffix(parts[3], "%") {
-			percentStr := strings.TrimSuffix(parts[3], "%")
+		if len(parts) >= 4 && parts[1] == "coverage:" && strings.HasSuffix(parts[2], "%") {
+			percentStr := strings.TrimSuffix(parts[2], "%")
 			percent, err := strconv.ParseFloat(percentStr, 64)
 			if err != nil {
 				continue

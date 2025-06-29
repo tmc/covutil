@@ -8,20 +8,39 @@ import (
 )
 
 func main() {
-	flag.Parse()
+	os.Exit(Main())
+}
 
-	if flag.NArg() == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: %s [command] [args...]\n", os.Args[0])
-		fmt.Fprintf(os.Stderr, "Commands:\n")
-		fmt.Fprintf(os.Stderr, "  version    Print version information\n")
-		os.Exit(1)
+func Main() int {
+	return MainWithArgs(os.Args[1:])
+}
+
+func MainWithArgs(args []string) int {
+	fs := flag.NewFlagSet("covutil", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: covutil [command] [args...]\n")
+		fmt.Fprintf(fs.Output(), "Commands:\n")
+		fmt.Fprintf(fs.Output(), "  version    Print version information\n")
 	}
 
-	switch flag.Arg(0) {
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 1
+	}
+
+	if fs.NArg() == 0 {
+		fs.Usage()
+		return 1
+	}
+
+	switch fs.Arg(0) {
 	case "version":
 		fmt.Printf("covutil version 0.1.0\n")
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", flag.Arg(0))
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", fs.Arg(0))
+		return 1
 	}
 }
