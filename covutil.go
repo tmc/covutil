@@ -1,8 +1,430 @@
-// package covutil provides utilities for working with Go coverage data.
-// It allows parsing coverage meta-data and counter files, merging coverage data
-// from multiple runs, and generating various human-readable reports.
-// Additionally, it offers functions for instrumented binaries to programmatically
-// emit their coverage data and control counters.
+// Package covutil provides comprehensive utilities for working with Go coverage data,
+// extending Go's built-in coverage capabilities with advanced analysis, synthetic
+// coverage tracking, and multi-format reporting.
+//
+// # Core Capabilities
+//
+// The covutil package offers several key areas of functionality:
+//
+//   - Coverage Data Loading: Parse and load coverage data from multiple sources
+//   - Profile Operations: Merge, intersect, and subtract coverage profiles
+//   - Synthetic Coverage: Track coverage for non-Go artifacts (scripts, templates, configs)
+//   - Advanced Analysis: Generate comprehensive reports and visualizations
+//   - Multi-Format Output: Export coverage data in various formats
+//   - Integration Testing: Framework for complex integration test scenarios
+//
+// # Quick Start
+//
+// ## Loading Coverage Data
+//
+//	// Load coverage from a directory
+//	set, err := covutil.LoadCoverageSet(os.DirFS("coverage-dir"))
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Filter by package paths
+//	filtered, err := set.FilterByPath("github.com/myorg/myproject")
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Merge all profiles
+//	merged, err := set.Merge()
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+// ## Profile Operations
+//
+//	// Load multiple profiles
+//	profile1, err := loadProfileFromFile("coverage1.out")
+//	profile2, err := loadProfileFromFile("coverage2.out")
+//
+//	// Merge profiles
+//	merged, err := covutil.MergeProfiles(profile1, profile2)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Find intersection (common coverage)
+//	intersection, err := covutil.IntersectProfiles(profile1, profile2)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Subtract one profile from another
+//	difference, err := covutil.SubtractProfile(profile1, profile2)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+// ## Synthetic Coverage
+//
+//	import "github.com/tmc/covutil/synthetic"
+//
+//	// Create tracker for scripts and configs
+//	tracker := synthetic.NewScriptTracker(
+//		synthetic.WithTestName("deployment"),
+//		synthetic.WithLabels(map[string]string{
+//			"environment": "staging",
+//			"component":   "infrastructure",
+//		}),
+//	)
+//
+//	// Track bash script
+//	deployScript := `#!/bin/bash
+//	echo "Starting deployment..."
+//	kubectl apply -f manifests/
+//	kubectl rollout status deployment/myapp`
+//
+//	err := tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "deployment")
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Track execution
+//	tracker.TrackExecution("deploy.sh", "deployment", 2) // echo line
+//	tracker.TrackExecution("deploy.sh", "deployment", 3) // kubectl apply
+//	tracker.TrackExecution("deploy.sh", "deployment", 4) // kubectl rollout
+//
+//	// Generate coverage pod
+//	pod, err := tracker.GeneratePod()
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+// ## Integration Testing
+//
+//	import "github.com/tmc/covutil/integration"
+//
+//	framework := integration.NewFramework(integration.ModeBoth)
+//
+//	// Define test specification
+//	testSpec := integration.TestSpec{
+//		Name:   "api-integration",
+//		Type:   integration.TypeIntegration,
+//		Binary: "./api-server",
+//		Port:   8080,
+//		Environment: map[string]string{
+//			"DATABASE_URL": "postgres://localhost/testdb",
+//		},
+//		Timeout: 30 * time.Second,
+//	}
+//
+//	// Run integration test with coverage
+//	result, err := framework.RunTest(testSpec)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Collect aggregated coverage
+//	coverage := framework.GetCoverage()
+//	fmt.Printf("Integration coverage: %.2f%%\n", coverage.TotalCoverage()*100)
+//
+// ## Advanced Reporting
+//
+//	// Create formatter for reports
+//	formatter := covutil.NewFormatter(covutil.ModeSet)
+//
+//	// Add coverage data
+//	err = formatter.AddPodProfile(pod)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Generate text report
+//	var buf bytes.Buffer
+//	err = formatter.WriteTextualReport(&buf, covutil.TextualReportOptions{
+//		TargetPackages: []string{"github.com/myorg/myproject"},
+//	})
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Generate percentage report
+//	err = formatter.WritePercentReport(&buf, covutil.PercentReportOptions{
+//		TargetPackages:     []string{"github.com/myorg/myproject"},
+//		OverallPackageName: "overall",
+//		IncludeEmpty:       false,
+//		Aggregate:          true,
+//	})
+//
+// # Advanced Usage Patterns
+//
+// ## Combining Real and Synthetic Coverage
+//
+//	func TestCompleteWorkflow(t *testing.T) {
+//		// Load Go coverage data
+//		goCoverage, err := covutil.LoadCoverageSet(os.DirFS(os.Getenv("GOCOVERDIR")))
+//		require.NoError(t, err)
+//
+//		// Create synthetic coverage for deployment scripts
+//		tracker := synthetic.NewScriptTracker(
+//			synthetic.WithTestName("e2e-deployment"),
+//		)
+//
+//		// Track multiple artifacts
+//		err = tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "e2e-deployment")
+//		require.NoError(t, err)
+//
+//		err = tracker.ParseAndTrack(configTemplate, "config.tmpl", "gotemplate", "e2e-deployment")
+//		require.NoError(t, err)
+//
+//		// Execute deployment and track coverage
+//		deploymentOutput := executeDeployment()
+//		trackExecutionFromLogs(tracker, deploymentOutput)
+//
+//		// Generate synthetic coverage pod
+//		syntheticPod, err := tracker.GeneratePod()
+//		require.NoError(t, err)
+//
+//		// Combine coverage sets
+//		combinedSet := &covutil.CoverageSet{
+//			Pods: append(goCoverage.Pods, syntheticPod),
+//		}
+//
+//		// Generate comprehensive HTML report
+//		htmlReport, err := covutil.GenerateHTMLReport(combinedSet)
+//		require.NoError(t, err)
+//
+//		err = os.WriteFile("complete-coverage-report.html", htmlReport, 0644)
+//		require.NoError(t, err)
+//
+//		// Assert coverage thresholds
+//		totalCoverage := calculateOverallCoverage(combinedSet)
+//		assert.Greater(t, totalCoverage, 0.85) // 85% overall coverage requirement
+//	}
+//
+// ## Performance Analysis with Coverage
+//
+//	func BenchmarkWithCoverage(b *testing.B) {
+//		tracker := synthetic.NewBasicTracker(
+//			synthetic.WithLabels(map[string]string{
+//				"benchmark": b.Name(),
+//				"type":      "performance",
+//			}),
+//		)
+//
+//		b.ResetTimer()
+//		for i := 0; i < b.N; i++ {
+//			// Track execution paths during benchmark
+//			result := performOperation()
+//			if result.Success {
+//				tracker.Track("operation", "success_path", true)
+//			} else {
+//				tracker.Track("operation", "error_path", true)
+//			}
+//		}
+//
+//		// Generate performance coverage report
+//		pod, err := tracker.GeneratePod()
+//		if err != nil {
+//			b.Fatal(err)
+//		}
+//
+//		report := tracker.GetReport()
+//		b.Logf("Performance coverage: %s", report)
+//	}
+//
+// ## Coverage Delta Analysis
+//
+//	func AnalyzeCoverageDelta(baseline, current *covutil.CoverageSet) (*CoverageDelta, error) {
+//		baselineMerged, err := baseline.Merge()
+//		if err != nil {
+//			return nil, err
+//		}
+//
+//		currentMerged, err := current.Merge()
+//		if err != nil {
+//			return nil, err
+//		}
+//
+//		// Calculate coverage improvements
+//		improvement, err := covutil.SubtractProfile(currentMerged.Profile, baselineMerged.Profile)
+//		if err != nil {
+//			return nil, err
+//		}
+//
+//		// Calculate coverage regressions  
+//		regression, err := covutil.SubtractProfile(baselineMerged.Profile, currentMerged.Profile)
+//		if err != nil {
+//			return nil, err
+//		}
+//
+//		return &CoverageDelta{
+//			Improvements: improvement,
+//			Regressions:  regression,
+//			BaselineCoverage: calculateCoveragePercent(baselineMerged.Profile),
+//			CurrentCoverage:  calculateCoveragePercent(currentMerged.Profile),
+//		}, nil
+//	}
+//
+// # Data Structures
+//
+// The package uses several key data structures:
+//
+// ## Pod
+//
+// A Pod represents a coherent set of coverage data with rich metadata:
+//
+//	type Pod struct {
+//		ID        string            // Unique identifier
+//		Profile   *Profile          // Coverage data
+//		Labels    map[string]string // User-defined labels
+//		Links     []Link            // Links to related artifacts
+//		Source    *SourceInfo       // Source control information
+//		Timestamp time.Time         // Collection timestamp
+//		SubPods   []*Pod            // Hierarchical data
+//	}
+//
+// ## Profile
+//
+// A Profile contains the actual coverage measurements:
+//
+//	type Profile struct {
+//		Meta     MetaFile                  // Package and function metadata
+//		Counters map[PkgFuncKey][]uint32   // Execution counters
+//		Args     map[string]string         // Build arguments and environment
+//	}
+//
+// ## CoverageSet
+//
+// A CoverageSet manages collections of Pods and implements fs.FS for
+// Plan 9-style navigation:
+//
+//	type CoverageSet struct {
+//		Pods []*Pod
+//	}
+//
+//	// Virtual filesystem paths:
+//	// /pods/<id>/metadata.json    - Pod metadata
+//	// /pods/<id>/profile.json     - Coverage profile
+//	// /by-label/<key>/<value>/    - Pods filtered by label
+//	// /by-package/<path>/         - Data for specific package
+//	// /functions/<pkg>/<func>/    - Individual function data
+//	// /summary/                   - Aggregate summaries
+//
+// # Output Formats
+//
+// The package supports multiple output formats:
+//
+// ## Binary Pod Format
+//
+// Native covutil format with rich metadata:
+//
+//	pod, err := tracker.GeneratePod()
+//	err = covutil.WritePodToDirectory("coverage-output", pod)
+//
+// ## Text Profile Format
+//
+// Compatible with `go tool cover`:
+//
+//	profile, err := tracker.GenerateProfile("text")
+//	err = os.WriteFile("coverage.out", profile, 0644)
+//
+// ## HTML Reports
+//
+// Rich interactive reports:
+//
+//	htmlReport, err := covutil.GenerateHTMLReport(coverageSet)
+//	err = os.WriteFile("coverage.html", htmlReport, 0644)
+//
+// ## JSON Format
+//
+// Machine-readable structured data:
+//
+//	// Via filesystem interface
+//	data, err := fs.ReadFile(coverageSet, "summary/summary.json")
+//
+//	// Or direct generation
+//	jsonData, err := json.Marshal(coverageSet)
+//
+// # Performance Considerations
+//
+// ## Memory Usage
+//
+//   - Use LoadCoverageSet with fs.Sub for targeted loading
+//   - Filter coverage sets early to reduce memory footprint
+//   - Stream large datasets rather than loading everything into memory
+//
+// ## Processing Speed
+//
+//   - Parse synthetic artifacts once and reuse trackers
+//   - Use BasicTracker for simple scenarios without parsing overhead
+//   - Batch execution tracking calls when possible
+//   - Generate reports only when needed
+//
+// ## Scalability
+//
+//   - Use parallel processing for independent coverage collection
+//   - Implement incremental coverage updates for long-running tests
+//   - Cache parsed artifacts for repeated test runs
+//   - Use coverage deltas to focus on changes
+//
+// # Error Handling
+//
+// The package uses structured error handling with context:
+//
+//	if err != nil {
+//		var parseErr *ParseError
+//		if errors.As(err, &parseErr) {
+//			log.Printf("Parse error in %s line %d: %v", 
+//				parseErr.File, parseErr.Line, parseErr.Err)
+//		} else {
+//			log.Printf("Coverage error: %v", err)
+//		}
+//	}
+//
+// # Integration with Standard Tools
+//
+// The package integrates seamlessly with Go's standard coverage tools:
+//
+//	// Generate standard coverage profile
+//	profile, err := tracker.GenerateProfile("text")
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Use with go tool cover
+//	err = os.WriteFile("coverage.out", profile, 0644)
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	// Now you can use:
+//	// go tool cover -html=coverage.out -o coverage.html
+//	// go tool cover -func=coverage.out
+//
+// # Best Practices
+//
+// ## Test Organization
+//
+//   - Use descriptive labels to categorize coverage data
+//   - Organize synthetic coverage by functionality (deployment, testing, monitoring)
+//   - Implement consistent naming conventions for artifacts and tests
+//   - Separate unit, integration, and end-to-end coverage collection
+//
+// ## Coverage Quality
+//
+//   - Track both successful and error paths in synthetic coverage
+//   - Include edge cases and failure scenarios in test coverage
+//   - Validate synthetic coverage against actual execution logs
+//   - Set appropriate coverage thresholds for different test types
+//
+// ## Performance
+//
+//   - Use appropriate collection modes for different scenarios
+//   - Implement coverage caching for frequently run tests
+//   - Monitor coverage collection overhead in performance-sensitive tests
+//   - Use sampling for high-volume synthetic coverage tracking
+//
+// ## Integration
+//
+//   - Combine Go and synthetic coverage for comprehensive reporting
+//   - Export coverage data in multiple formats for different consumers
+//   - Integrate coverage reporting into CI/CD pipelines
+//   - Implement coverage-based quality gates
 package covutil
 
 import (

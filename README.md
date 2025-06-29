@@ -39,25 +39,62 @@ go install github.com/tmc/covutil/exp/cmd/covdiff@latest
 
 ## Quick Start
 
-### Basic Coverage Analysis
+### 1. Install covutil
 
 ```bash
-# Generate coverage data
+# Install the latest version
+go install github.com/tmc/covutil/cmd/covtree@latest
+go install github.com/tmc/covutil/cmd/covforest@latest  
+go install github.com/tmc/covutil/cmd/covtree-web@latest
+
+# Or install all tools at once
+go install github.com/tmc/covutil/cmd/...@latest
+```
+
+### 2. Basic Go Coverage Analysis
+
+```bash
+# Generate Go coverage data
 go test -coverprofile=coverage.out ./...
 
 # Interactive coverage exploration
 covtree coverage.out
 
-# Web-based coverage viewer
+# Web-based coverage viewer (opens browser automatically)
 covtree-web coverage.out
+
+# Generate HTML report
+go tool cover -html=coverage.out -o coverage.html
 ```
 
-### Synthetic Coverage for Scripts
+### 3. Advanced Coverage Management
+
+```bash
+# Initialize coverage forest for multiple test runs
+covforest init
+
+# Add coverage from different test phases
+covforest add --name="unit-tests" coverage-unit.out
+covforest add --name="integration-tests" coverage-integration.out  
+covforest add --name="e2e-tests" coverage-e2e.out
+
+# View comprehensive summary
+covforest summary
+
+# Generate combined report
+covforest export --format=html --output=complete-coverage.html
+```
+
+### 4. Getting Started with Synthetic Coverage
+
+Create a simple program to track script coverage:
 
 ```go
+// main.go
 package main
 
 import (
+    "fmt"
     "log"
     
     "github.com/tmc/covutil/synthetic"
@@ -66,28 +103,236 @@ import (
 func main() {
     // Create tracker for deployment scripts
     tracker := synthetic.NewScriptTracker(
-        synthetic.WithTestName("deployment"),
+        synthetic.WithTestName("deployment-test"),
+        synthetic.WithLabels(map[string]string{
+            "environment": "staging",
+            "team":        "platform",
+        }),
     )
     
-    // Parse deployment script
+    // Example deployment script
     deployScript := `#!/bin/bash
+set -euo pipefail
+
 echo "Starting deployment..."
-kubectl apply -f manifests/
-echo "Deployment complete"`
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/configmap.yaml  
+kubectl apply -f k8s/deployment.yaml
+kubectl rollout status deployment/myapp
+
+echo "Running smoke tests..."
+curl -f http://myapp/health
+echo "Deployment successful!"`
     
-    err := tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "deployment")
+    // Parse and set up tracking
+    err := tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "deployment-test")
     if err != nil {
         log.Fatal(err)
     }
     
-    // Track execution (from logs, instrumentation, etc.)
-    tracker.TrackExecution("deploy.sh", "deployment", 2) // echo
-    tracker.TrackExecution("deploy.sh", "deployment", 3) // kubectl
+    // Simulate execution tracking (in real usage, this comes from logs or instrumentation)
+    tracker.TrackExecution("deploy.sh", "deployment-test", 3)  // echo "Starting..."
+    tracker.TrackExecution("deploy.sh", "deployment-test", 4)  // kubectl namespace
+    tracker.TrackExecution("deploy.sh", "deployment-test", 5)  // kubectl configmap
+    tracker.TrackExecution("deploy.sh", "deployment-test", 6)  // kubectl deployment
+    tracker.TrackExecution("deploy.sh", "deployment-test", 7)  // kubectl rollout
+    tracker.TrackExecution("deploy.sh", "deployment-test", 9)  // echo "Running..."
+    tracker.TrackExecution("deploy.sh", "deployment-test", 10) // curl health check
+    tracker.TrackExecution("deploy.sh", "deployment-test", 11) // echo "Deployment..."
     
-    // Generate coverage report
+    // Generate and display coverage report
     report := tracker.GetReport()
-    log.Println(report)
+    fmt.Println("=== Deployment Script Coverage ===")
+    fmt.Println(report)
+    
+    // Generate coverage pod for integration with other tools
+    pod, err := tracker.GeneratePod()
+    if err != nil {
+        log.Fatal(err)
+    }
+    
+    fmt.Printf("\nGenerated pod with ID: %s\n", pod.ID)
+    fmt.Printf("Coverage labels: %v\n", pod.Labels)
 }
+```
+
+Run the example:
+
+```bash
+go mod init coverage-example
+go get github.com/tmc/covutil
+go run main.go
+```
+
+Expected output:
+```
+=== Deployment Script Coverage ===
+
+=== Synthetic Coverage Report ===
+
+Artifact: deploy.sh (Test: deployment-test)  
+  Commands: 8 total, 8 executed (100.0%)
+
+Overall: 8/8 commands executed (100.0%)
+
+Generated pod with ID: a1b2c3d4...
+Coverage labels: map[environment:staging team:platform test_name:deployment-test]
+```
+
+### 5. Integration Testing Example
+
+Create a comprehensive integration test with coverage:
+
+```go
+// integration_test.go
+package main
+
+import (
+    "os"
+    "testing"
+    
+    "github.com/stretchr/testify/assert"
+    "github.com/stretchr/testify/require"
+    "github.com/tmc/covutil"
+    "github.com/tmc/covutil/integration"
+    "github.com/tmc/covutil/synthetic"
+)
+
+func TestCompleteDeploymentWorkflow(t *testing.T) {
+    // Set up integration test framework
+    framework := integration.NewFramework(integration.ModeBoth)
+    
+    // Create synthetic coverage tracker
+    tracker := synthetic.NewScriptTracker(
+        synthetic.WithTestName("integration-deployment"),
+        synthetic.WithLabels(map[string]string{
+            "test_type": "integration",
+            "component": "deployment",
+        }),
+    )
+    
+    // Database setup script
+    dbScript := `#!/bin/bash
+docker run -d --name test-postgres -p 5432:5432 -e POSTGRES_PASSWORD=test postgres:13
+sleep 10
+psql "postgres://postgres:test@localhost:5432/postgres" -c "CREATE DATABASE myapp;"`
+    
+    err := tracker.ParseAndTrack(dbScript, "setup-db.sh", "bash", "integration-deployment")
+    require.NoError(t, err)
+    
+    // Application configuration template
+    configTemplate := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{.AppName}}-config
+  namespace: {{.Namespace | default "default"}}
+data:
+  config.yaml: |
+    database:
+      host: {{.Database.Host}}
+      port: {{.Database.Port}}
+      name: {{.Database.Name}}
+    {{if .Debug}}
+    log_level: debug
+    {{else}}
+    log_level: info
+    {{end}}`
+    
+    err = tracker.ParseAndTrack(configTemplate, "app-config.tmpl", "gotemplate", "integration-deployment")
+    require.NoError(t, err)
+    
+    // Application deployment script
+    deployScript := `#!/bin/bash
+echo "Building application..."
+go build -o myapp .
+
+echo "Creating Docker image..."
+docker build -t myapp:test .
+
+echo "Deploying to Kubernetes..."
+kubectl apply -f k8s/
+
+echo "Waiting for deployment..."
+kubectl rollout status deployment/myapp
+
+echo "Running health checks..."
+kubectl port-forward svc/myapp 8080:80 &
+sleep 5
+curl -f http://localhost:8080/health`
+    
+    err = tracker.ParseAndTrack(deployScript, "deploy-app.sh", "bash", "integration-deployment")
+    require.NoError(t, err)
+    
+    // Simulate test execution and track coverage
+    // Database setup
+    tracker.TrackExecution("setup-db.sh", "integration-deployment", 2) // docker run
+    tracker.TrackExecution("setup-db.sh", "integration-deployment", 3) // sleep
+    tracker.TrackExecution("setup-db.sh", "integration-deployment", 4) // psql
+    
+    // Configuration rendering
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 4)  // .AppName
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 8)  // .Database.Host
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 9)  // .Database.Port
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 10) // .Database.Name
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 12) // if .Debug (false)
+    tracker.TrackExecution("app-config.tmpl", "integration-deployment", 14) // log_level: info
+    
+    // Application deployment  
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 2)  // echo "Building..."
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 3)  // go build
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 5)  // echo "Creating..."
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 6)  // docker build
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 8)  // echo "Deploying..."
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 9)  // kubectl apply
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 11) // echo "Waiting..."
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 12) // kubectl rollout
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 14) // echo "Running..."
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 15) // kubectl port-forward
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 16) // sleep
+    tracker.TrackExecution("deploy-app.sh", "integration-deployment", 17) // curl health
+    
+    // Generate synthetic coverage pod
+    syntheticPod, err := tracker.GeneratePod()
+    require.NoError(t, err)
+    
+    // Load Go coverage data (if GOCOVERDIR is set)
+    var goCoverage *covutil.CoverageSet
+    if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+        goCoverage, err = covutil.LoadCoverageSet(os.DirFS(coverDir))
+        require.NoError(t, err)
+    } else {
+        goCoverage = &covutil.CoverageSet{}
+    }
+    
+    // Combine Go and synthetic coverage
+    combinedSet := &covutil.CoverageSet{
+        Pods: append(goCoverage.Pods, syntheticPod),
+    }
+    
+    // Generate comprehensive coverage report
+    report := tracker.GetReport()
+    t.Logf("Integration test coverage:\n%s", report)
+    
+    // Verify coverage meets requirements
+    assert.Contains(t, report, "setup-db.sh")
+    assert.Contains(t, report, "app-config.tmpl")
+    assert.Contains(t, report, "deploy-app.sh")
+    
+    // Export combined coverage
+    err = covutil.WriteCoverageSetToDirectory("./coverage-output", combinedSet)
+    require.NoError(t, err)
+    
+    t.Log("Integration test completed successfully")
+    t.Logf("Combined coverage data exported to ./coverage-output")
+    t.Logf("Synthetic pod ID: %s", syntheticPod.ID)
+}
+```
+
+Run the integration test:
+
+```bash
+go mod tidy
+go test -v ./...
 ```
 
 ## Features

@@ -216,6 +216,126 @@
 //	report := tracker.GetReport()
 //	pod, _ := tracker.GeneratePod()
 //
+// ## Real-World Integration Patterns
+//
+// ### CI/CD Pipeline Coverage
+//
+//	func TestCIPipeline(t *testing.T) {
+//		tracker := synthetic.NewScriptTracker(
+//			synthetic.WithTestName("ci-pipeline"),
+//			synthetic.WithLabels(map[string]string{
+//				"stage":       "integration",
+//				"environment": "ci",
+//			}),
+//		)
+//
+//		// Track deployment script
+//		deployScript := `#!/bin/bash
+//		set -euo pipefail
+//		echo "Starting deployment..."
+//		kubectl apply -f manifests/
+//		kubectl rollout status deployment/myapp
+//		./scripts/run-smoke-tests.sh`
+//
+//		err := tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "ci-pipeline")
+//		require.NoError(t, err)
+//
+//		// Track configuration template
+//		configTemplate := `apiVersion: v1
+//		kind: ConfigMap
+//		metadata:
+//		  name: {{.AppName}}-config
+//		data:
+//		  config.yaml: |
+//		    {{if .Production}}
+//		    log_level: info
+//		    {{else}}
+//		    log_level: debug
+//		    {{end}}
+//		    database:
+//		      host: {{.Database.Host}}`
+//
+//		err = tracker.ParseAndTrack(configTemplate, "config.tmpl", "gotemplate", "ci-pipeline")
+//		require.NoError(t, err)
+//
+//		// Execute pipeline and track coverage
+//		executePipelineWithCoverage(t, tracker)
+//
+//		// Generate comprehensive report
+//		coverage := tracker.GetReport()
+//		assert.Contains(t, coverage, "deploy.sh")
+//		assert.Contains(t, coverage, "config.tmpl")
+//	}
+//
+// ### Integration with Go Coverage
+//
+//	func TestCompleteIntegration(t *testing.T) {
+//		// Collect Go coverage
+//		goCoverage, err := covutil.LoadCoverageSet(os.DirFS(os.Getenv("GOCOVERDIR")))
+//		require.NoError(t, err)
+//
+//		// Collect synthetic coverage
+//		tracker := synthetic.NewScriptTracker(
+//			synthetic.WithTestName("integration"),
+//		)
+//		err = tracker.ParseAndTrack(deploymentScript, "deploy.sh", "bash", "integration")
+//		require.NoError(t, err)
+//
+//		// Track execution
+//		tracker.TrackExecution("deploy.sh", "integration", 3)
+//		tracker.TrackExecution("deploy.sh", "integration", 4)
+//
+//		// Generate synthetic pod
+//		syntheticPod, err := tracker.GeneratePod()
+//		require.NoError(t, err)
+//
+//		// Combine coverage sets
+//		combinedSet := &covutil.CoverageSet{
+//			Pods: append(goCoverage.Pods, syntheticPod),
+//		}
+//
+//		// Generate unified HTML report
+//		htmlReport, err := covutil.GenerateHTMLReport(combinedSet)
+//		require.NoError(t, err)
+//		err = os.WriteFile("coverage-report.html", htmlReport, 0644)
+//	}
+//
+// ### Performance and Load Testing Coverage
+//
+//	func TestLoadTestCoverage(t *testing.T) {
+//		tracker := synthetic.NewScriptTracker(
+//			synthetic.WithTestName("load-test"),
+//			synthetic.WithLabels(map[string]string{
+//				"test_type": "performance",
+//				"target":    "api",
+//			}),
+//		)
+//
+//		loadTestScript := `#!/bin/bash
+//		# Performance test script
+//		ab -n 1000 -c 10 http://localhost:8080/api/users > results.txt
+//		if grep -q "failed: 0" results.txt; then
+//		    echo "Load test passed"
+//		else
+//		    echo "Load test failed"
+//		    exit 1
+//		fi
+//		wrk -t4 -c10 -d30s http://localhost:8080/api/metrics
+//		./scripts/analyze-performance.py results.txt`
+//
+//		err := tracker.ParseAndTrack(loadTestScript, "load-test.sh", "bash", "load-test")
+//		require.NoError(t, err)
+//
+//		// Simulate load test execution
+//		tracker.TrackExecution("load-test.sh", "load-test", 3) // ab command
+//		tracker.TrackExecution("load-test.sh", "load-test", 4) // grep check
+//		tracker.TrackExecution("load-test.sh", "load-test", 5) // echo success
+//		tracker.TrackExecution("load-test.sh", "load-test", 9) // wrk command
+//
+//		coverage := tracker.GetReport()
+//		t.Logf("Load test coverage: %s", coverage)
+//	}
+//
 // ## Parser-Specific Features
 //
 // ### Bash Parser Features:
@@ -225,6 +345,8 @@
 //   - Bash-specific builtins (declare, local, shopt)
 //   - Process substitution and command substitution
 //   - Arrays and associative arrays
+//   - Conditional execution (&& ||)
+//   - Pipeline commands (cmd1 | cmd2)
 //
 // ### Python Parser Features:
 //   - Import statements and from-imports
@@ -234,6 +356,7 @@
 //   - Exception handling (try/except/finally)
 //   - Comprehensions and generators
 //   - Multiline string handling
+//   - Async/await patterns
 //
 // ### Go Template Parser Features:
 //   - Template directives (if, range, with)
@@ -242,6 +365,7 @@
 //   - Template inclusion (template, block, define)
 //   - Pipeline operations ({{.Value | function}})
 //   - Comparison functions (eq, ne, lt, gt)
+//   - Sprig function library support
 //
 // ### Scripttest Parser Features:
 //   - All Go scripttest commands (exec, go, exists, cmp)
@@ -250,6 +374,8 @@
 //   - File operations (mkdir, rm, cp, mv)
 //   - Text processing (grep, sed, awk)
 //   - Process control (skip, stop, wait)
+//   - Condition testing (cmpenv, cond)
+//   - Archive operations (unquote, quote)
 //
 // # Integration with covutil
 //
@@ -387,6 +513,176 @@
 // # Output Formats and Integration
 //
 // The package supports multiple output formats for maximum compatibility:
+//
+// ## Coverage Formats
+//
+//	// Binary pod format (preferred for covutil ecosystem)
+//	pod, err := tracker.GeneratePod()
+//
+//	// Text profile format (compatible with go tool cover)
+//	profile, err := tracker.GenerateProfile("text")
+//
+//	// Human-readable report
+//	report := tracker.GetReport()
+//
+// ## Integration with Testing Frameworks
+//
+// ### Testify Integration
+//
+//	func TestWithSyntheticCoverage(t *testing.T) {
+//		require := require.New(t)
+//		assert := assert.New(t)
+//
+//		tracker := synthetic.NewScriptTracker(
+//			synthetic.WithTestName(t.Name()),
+//		)
+//
+//		script := `#!/bin/bash
+//		echo "Testing with testify"
+//		go test ./...`
+//
+//		require.NoError(tracker.ParseAndTrack(script, "test.sh", "bash", t.Name()))
+//		tracker.TrackExecution("test.sh", t.Name(), 2)
+//		tracker.TrackExecution("test.sh", t.Name(), 3)
+//
+//		report := tracker.GetReport()
+//		assert.Contains(report, "100.0%")
+//	}
+//
+// ### Ginkgo Integration
+//
+//	var _ = Describe("Deployment", func() {
+//		var tracker *synthetic.ScriptTracker
+//
+//		BeforeEach(func() {
+//			tracker = synthetic.NewScriptTracker(
+//				synthetic.WithTestName("ginkgo-deployment"),
+//				synthetic.WithLabels(map[string]string{
+//					"suite": "deployment",
+//				}),
+//			)
+//		})
+//
+//		It("should track deployment script coverage", func() {
+//			deployScript := `#!/bin/bash
+//			kubectl apply -f deployment.yaml
+//			kubectl wait --for=condition=available deployment/myapp`
+//
+//			Expect(tracker.ParseAndTrack(deployScript, "deploy.sh", "bash", "ginkgo-deployment")).To(Succeed())
+//			tracker.TrackExecution("deploy.sh", "ginkgo-deployment", 2)
+//
+//			report := tracker.GetReport()
+//			Expect(report).To(ContainSubstring("deploy.sh"))
+//		})
+//	})
+//
+// ## Advanced Instrumentation Patterns
+//
+// ### Log-Based Execution Tracking
+//
+//	func TrackExecutionFromLogs(tracker *synthetic.ScriptTracker, logContent string, scriptFile, testName string) {
+//		lines := strings.Split(logContent, "\n")
+//		for _, line := range lines {
+//			// Parse log entries to determine executed script lines
+//			if matches := regexp.MustCompile(`Executing line (\d+)`).FindStringSubmatch(line); len(matches) > 1 {
+//				lineNum, _ := strconv.Atoi(matches[1])
+//				tracker.TrackExecution(scriptFile, testName, lineNum)
+//			}
+//		}
+//	}
+//
+// ### Webhook-Based Tracking
+//
+//	func SetupWebhookTracker(tracker *synthetic.ScriptTracker) *http.ServeMux {
+//		mux := http.NewServeMux()
+//		mux.HandleFunc("/coverage", func(w http.ResponseWriter, r *http.Request) {
+//			var event struct {
+//				Script   string `json:"script"`
+//				TestName string `json:"test_name"`
+//				Line     int    `json:"line"`
+//			}
+//			json.NewDecoder(r.Body).Decode(&event)
+//			tracker.TrackExecution(event.Script, event.TestName, event.Line)
+//			w.WriteHeader(http.StatusOK)
+//		})
+//		return mux
+//	}
+//
+// ### Distributed Execution Tracking
+//
+//	func TestDistributedCoverage(t *testing.T) {
+//		// Central coverage aggregator
+//		aggregator := synthetic.NewScriptTracker(
+//			synthetic.WithTestName("distributed-test"),
+//		)
+//
+//		// Worker functions that report coverage
+//		workers := []func(){
+//			func() {
+//				// Worker 1: Database setup
+//				setupScript := `#!/bin/bash
+//				docker run -d postgres:13
+//				sleep 5
+//				psql -c "CREATE DATABASE testdb"`
+//				aggregator.ParseAndTrack(setupScript, "db-setup.sh", "bash", "distributed-test")
+//				aggregator.TrackExecution("db-setup.sh", "distributed-test", 2)
+//				aggregator.TrackExecution("db-setup.sh", "distributed-test", 3)
+//			},
+//			func() {
+//				// Worker 2: Application deployment
+//				deployScript := `#!/bin/bash
+//				docker build -t myapp .
+//				docker run -d myapp`
+//				aggregator.ParseAndTrack(deployScript, "app-deploy.sh", "bash", "distributed-test")
+//				aggregator.TrackExecution("app-deploy.sh", "distributed-test", 2)
+//			},
+//		}
+//
+//		// Execute workers in parallel
+//		var wg sync.WaitGroup
+//		for _, worker := range workers {
+//			wg.Add(1)
+//			go func(w func()) {
+//				defer wg.Done()
+//				w()
+//			}(worker)
+//		}
+//		wg.Wait()
+//
+//		// Generate comprehensive coverage report
+//		report := aggregator.GetReport()
+//		t.Logf("Distributed coverage: %s", report)
+//	}
+//
+// # Best Practices
+//
+// ## Test Organization
+//
+//   - Use descriptive test names that reflect the coverage scenario
+//   - Organize scripts by functionality (deployment, testing, monitoring)
+//   - Use labels to categorize and filter coverage data
+//   - Implement consistent naming conventions for artifacts
+//
+// ## Performance Considerations
+//
+//   - Parse scripts once and reuse trackers for multiple execution runs
+//   - Use BasicTracker for simple scenarios without parsing overhead
+//   - Batch execution tracking calls when possible
+//   - Generate pods/profiles only when needed for reporting
+//
+// ## Coverage Quality
+//
+//   - Track both successful and failed execution paths
+//   - Include error handling and cleanup scripts in coverage
+//   - Test edge cases and failure scenarios
+//   - Validate coverage reports against actual execution logs
+//
+// ## Integration Architecture
+//
+//   - Separate coverage collection from test execution logic
+//   - Use dependency injection for tracker instances in test frameworks
+//   - Implement coverage aggregation at the test suite level
+//   - Export coverage data in multiple formats for different consumers
 //
 // The synthetic coverage data can be consumed by any tool that works with
 // Go coverage data, including the go tool cover command and various coverage
