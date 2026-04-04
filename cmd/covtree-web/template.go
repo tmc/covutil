@@ -8,527 +8,217 @@ const indexTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
 	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>{{.Title}}</title>
 	<style>
-		* {
-			box-sizing: border-box;
-		}
-		
 		body {
-			font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-			line-height: 1.6;
+			background: black;
+			color: rgb(80, 80, 80);
+			font-family: Menlo, monospace;
+			font-weight: bold;
 			margin: 0;
-			padding: 0;
-			background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-			min-height: 100vh;
 		}
-		
-		.container {
-			max-width: 1400px;
-			margin: 0 auto;
-			padding: 20px;
-		}
-		
-		.main-content {
-			background: white;
-			border-radius: 12px;
-			box-shadow: 0 8px 32px rgba(0,0,0,0.15);
-			overflow: hidden;
-		}
-		
-		.header {
-			background: linear-gradient(135deg, #0f1419 0%, #2d3748 100%);
-			color: white;
-			padding: 30px;
-			position: relative;
-			overflow: hidden;
-		}
-		
-		.header::before {
-			content: '';
-			position: absolute;
-			top: 0;
-			left: 0;
-			right: 0;
-			bottom: 0;
-			background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M 10 0 L 0 0 0 10" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="1"/></pattern></defs><rect width="100" height="100" fill="url(%23grid)"/></svg>');
-			opacity: 0.3;
-		}
-		
-		.header-content {
-			position: relative;
-			z-index: 1;
-		}
-		
-		.header h1 {
-			margin: 0;
-			font-size: 2.5em;
-			font-weight: 700;
-			background: linear-gradient(45deg, #fff, #a0aec0);
-			-webkit-background-clip: text;
-			-webkit-text-fill-color: transparent;
-			background-clip: text;
-		}
-		
-		.header .subtitle {
-			margin-top: 8px;
-			font-size: 1.1em;
-			opacity: 0.8;
-		}
-		
-		.summary {
-			padding: 40px;
-			background: linear-gradient(135deg, #f7fafc 0%, #edf2f7 100%);
-		}
-		
-		.summary h2 {
-			margin-top: 0;
-			margin-bottom: 25px;
-			color: #2d3748;
-			font-size: 1.8em;
-			font-weight: 600;
-		}
-		
-		.stats {
-			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-			gap: 25px;
-			margin-top: 25px;
-		}
-		
-		.stat {
-			background: white;
-			padding: 25px;
-			border-radius: 12px;
-			border: 1px solid #e2e8f0;
-			box-shadow: 0 4px 12px rgba(0,0,0,0.05);
-			position: relative;
-			overflow: hidden;
-			transition: transform 0.2s ease, shadow 0.2s ease;
-		}
-		
-		.stat:hover {
-			transform: translateY(-2px);
-			box-shadow: 0 8px 25px rgba(0,0,0,0.1);
-		}
-		
-		.stat::before {
-			content: '';
-			position: absolute;
-			top: 0;
-			left: 0;
-			right: 0;
-			height: 4px;
-			background: linear-gradient(90deg, #667eea, #764ba2);
-		}
-		
-		.stat-label {
-			font-size: 0.95em;
-			color: #718096;
-			margin-bottom: 8px;
-			font-weight: 500;
-			text-transform: uppercase;
-			letter-spacing: 0.5px;
-		}
-		
-		.stat-value {
-			font-size: 2.2em;
-			font-weight: 700;
-			color: #2d3748;
-			line-height: 1;
-		}
-		
-		.coverage-rate {
-			color: {{if lt .Summary.CoverageRate 0.5}}#e53e3e{{else if lt .Summary.CoverageRate 0.8}}#dd6b20{{else}}#38a169{{end}};
-		}
-		
-		.controls {
-			padding: 40px;
-			background: #f8f9fa;
-			border-bottom: 1px solid #e2e8f0;
-		}
-		
-		.controls h3 {
-			margin-top: 0;
-			margin-bottom: 20px;
-			color: #2d3748;
-			font-size: 1.5em;
-			font-weight: 600;
-		}
-		
-		.filter-row {
+		#topbar {
+			background: black;
+			position: fixed;
+			top: 0; left: 0; right: 0;
+			height: 42px;
+			border-bottom: 1px solid rgb(80, 80, 80);
+			z-index: 10;
 			display: flex;
-			gap: 15px;
-			flex-wrap: wrap;
 			align-items: center;
+			padding: 0 10px;
+			gap: 20px;
 		}
-		
-		.filter-group {
-			display: flex;
-			flex-direction: column;
-			gap: 5px;
-		}
-		
-		.filter-group label {
-			font-size: 0.9em;
-			color: #4a5568;
-			font-weight: 500;
-		}
-		
-		.filter-row input {
-			padding: 12px 16px;
-			border: 2px solid #e2e8f0;
-			border-radius: 8px;
+		#nav { display: flex; align-items: center; gap: 10px; }
+		#nav select {
+			font-family: Menlo, monospace;
 			font-size: 14px;
-			transition: border-color 0.2s ease, box-shadow 0.2s ease;
-			background: white;
+			background: black;
+			color: rgb(200, 200, 200);
+			border: 1px solid rgb(80, 80, 80);
+			padding: 2px 6px;
 		}
-		
-		.filter-row input:focus {
-			outline: none;
-			border-color: #667eea;
-			box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-		}
-		
-		.filter-row button {
-			background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-			color: white;
-			border: none;
-			padding: 12px 24px;
-			border-radius: 8px;
-			cursor: pointer;
-			font-size: 14px;
-			font-weight: 600;
-			transition: transform 0.2s ease, box-shadow 0.2s ease;
-		}
-		
-		.filter-row button:hover {
-			transform: translateY(-1px);
-			box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
-		}
-		
-		.packages {
-			padding: 40px;
-		}
-		
-		.packages h3 {
-			margin-top: 0;
-			margin-bottom: 25px;
-			color: #2d3748;
-			font-size: 1.5em;
-			font-weight: 600;
-		}
-		
-		.package {
-			border: 1px solid #e2e8f0;
-			border-radius: 12px;
-			margin-bottom: 20px;
-			overflow: hidden;
-			transition: box-shadow 0.2s ease;
-		}
-		
-		.package:hover {
-			box-shadow: 0 4px 12px rgba(0,0,0,0.08);
-		}
-		
-		.package-header {
-			background: linear-gradient(135deg, #f7fafc 0%, #edf2f7 100%);
-			padding: 20px 25px;
-			border-bottom: 1px solid #e2e8f0;
-			cursor: pointer;
-			display: flex;
-			justify-content: space-between;
-			align-items: center;
-			transition: background 0.2s ease;
-		}
-		
-		.package-header:hover {
-			background: linear-gradient(135deg, #edf2f7 0%, #e2e8f0 100%);
-		}
-		
-		.package-name {
-			font-weight: 600;
-			color: #667eea;
-			font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-			font-size: 0.95em;
-		}
-		
-		.package-coverage {
-			font-weight: 600;
-			font-size: 1.1em;
-		}
-		
-		.package-content {
-			display: none;
-			padding: 25px;
-			background: white;
-		}
-		
-		.package-content.expanded {
-			display: block;
-		}
-		
-		.function {
-			padding: 12px 0;
-			border-bottom: 1px solid #f1f3f4;
-			display: flex;
-			justify-content: space-between;
-			align-items: center;
-		}
-		
-		.function:last-child {
-			border-bottom: none;
-		}
-		
-		.function-name {
-			font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-			font-size: 0.9em;
-			color: #2d3748;
-		}
-		
-		.function-coverage {
-			font-weight: 600;
-			padding: 4px 8px;
-			border-radius: 4px;
-			font-size: 0.85em;
-		}
-		
-		.coverage-high { 
-			color: #38a169;
-			background: rgba(56, 161, 105, 0.1);
-		}
-		.coverage-medium { 
-			color: #dd6b20;
-			background: rgba(221, 107, 32, 0.1);
-		}
-		.coverage-low { 
-			color: #e53e3e;
-			background: rgba(229, 62, 62, 0.1);
-		}
-		
-		.loading {
-			text-align: center;
-			padding: 60px;
-			color: #718096;
-			font-size: 1.1em;
-		}
-		
-		.loading::before {
-			content: '';
-			display: inline-block;
-			width: 20px;
-			height: 20px;
-			border: 2px solid #e2e8f0;
-			border-top: 2px solid #667eea;
-			border-radius: 50%;
-			animation: spin 1s linear infinite;
-			margin-right: 10px;
-			vertical-align: middle;
-		}
-		
-		@keyframes spin {
-			0% { transform: rotate(0deg); }
-			100% { transform: rotate(360deg); }
-		}
-		
-		.expand-icon {
-			transition: transform 0.2s ease;
-			font-size: 1.2em;
-			color: #718096;
-		}
-		
-		.expand-icon.expanded {
-			transform: rotate(90deg);
-		}
-		
-		.progress-bar {
-			width: 100%;
-			height: 8px;
-			background: #e2e8f0;
-			border-radius: 4px;
-			overflow: hidden;
-			margin-top: 8px;
-		}
-		
-		.progress-fill {
-			height: 100%;
-			background: linear-gradient(90deg, #667eea, #764ba2);
-			transition: width 0.3s ease;
-		}
-		
 		.tab-bar {
 			display: flex;
-			background: #2d3748;
-			padding: 0 30px;
-			gap: 2px;
+			gap: 4px;
+			margin-left: 20px;
 		}
-
 		.tab-btn {
-			padding: 12px 24px;
+			font-family: Menlo, monospace;
+			font-size: 13px;
+			font-weight: bold;
 			background: transparent;
-			color: #a0aec0;
+			color: rgb(128, 128, 128);
 			border: none;
+			border-bottom: 2px solid transparent;
+			padding: 10px 12px;
 			cursor: pointer;
-			font-size: 14px;
-			font-weight: 600;
-			border-bottom: 3px solid transparent;
-			transition: color 0.2s ease, border-color 0.2s ease;
 		}
-
-		.tab-btn:hover {
-			color: #e2e8f0;
-		}
-
+		.tab-btn:hover { color: rgb(200, 200, 200); }
 		.tab-btn.active {
-			color: white;
-			border-bottom-color: #667eea;
+			color: rgb(200, 200, 200);
+			border-bottom-color: rgb(128, 200, 128);
+		}
+		#legend { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+		#legend span { margin: 0 5px; }
+		#content { margin-top: 50px; padding: 10px; }
+
+		/* Coverage colors — matches go tool cover */
+		.cov0 { color: rgb(192, 0, 0); }
+		.cov-high { color: rgb(20, 236, 155); }
+		.cov-mid { color: rgb(104, 152, 134); }
+		.cov-low { color: rgb(192, 0, 0); }
+		.cov-none { color: rgb(128, 128, 128); }
+
+		.delta-pos { color: rgb(20, 236, 155); }
+		.delta-neg { color: rgb(192, 0, 0); }
+		.delta-zero { color: rgb(128, 128, 128); }
+
+		/* Summary stats */
+		.summary-line {
+			color: rgb(200, 200, 200);
+			padding: 4px 0;
+		}
+		.summary-line .label { color: rgb(128, 128, 128); }
+		.summary-line .value { color: rgb(200, 200, 200); }
+
+		/* Filter */
+		.filter-bar {
+			padding: 8px 0;
+			display: flex;
+			gap: 10px;
+			align-items: center;
+		}
+		.filter-bar input, .filter-bar button {
+			font-family: Menlo, monospace;
+			font-size: 13px;
+			font-weight: bold;
+			background: black;
+			color: rgb(200, 200, 200);
+			border: 1px solid rgb(80, 80, 80);
+			padding: 4px 8px;
+		}
+		.filter-bar button {
+			cursor: pointer;
+			border-color: rgb(128, 128, 128);
+		}
+		.filter-bar button:hover { border-color: rgb(200, 200, 200); }
+
+		/* Package list */
+		.pkg-row {
+			padding: 2px 0;
+			cursor: pointer;
+			display: flex;
+			justify-content: space-between;
+			border-bottom: 1px solid rgb(40, 40, 40);
+		}
+		.pkg-row:hover { background: rgb(20, 20, 20); }
+		.pkg-name { color: rgb(200, 200, 200); }
+		.pkg-cov { min-width: 160px; text-align: right; }
+
+		/* Function list */
+		.fn-list { padding-left: 20px; }
+		.fn-row {
+			padding: 1px 0;
+			display: flex;
+			justify-content: space-between;
+		}
+		.fn-name { color: rgb(160, 160, 160); }
+		.fn-cov { min-width: 80px; text-align: right; }
+
+		/* Script lines */
+		.script-pre {
+			background: rgb(10, 10, 10);
+			padding: 10px;
+			font-size: 13px;
+			line-height: 1.6;
+			overflow-x: auto;
+		}
+		.line-num { color: rgb(80, 80, 80); user-select: none; }
+		.line-comment { color: rgb(80, 80, 80); }
+		.line-command { color: rgb(200, 200, 200); }
+		.line-condition { color: rgb(104, 152, 134); }
+		.line-file-header { color: rgb(128, 200, 128); }
+		.line-blank { color: rgb(40, 40, 40); }
+
+		/* Diff summary */
+		.diff-summary {
+			display: flex;
+			gap: 40px;
+			padding: 8px 0;
+		}
+		.diff-stat .label { color: rgb(128, 128, 128); font-size: 12px; }
+		.diff-stat .value { color: rgb(200, 200, 200); font-size: 16px; }
+
+		a { color: rgb(128, 200, 128); text-decoration: none; }
+		a:hover { text-decoration: underline; }
+
+		.section-header {
+			color: rgb(200, 200, 200);
+			padding: 12px 0 6px;
+			border-bottom: 1px solid rgb(80, 80, 80);
+			margin-bottom: 4px;
 		}
 
-		.tab-content {
-		}
-
-		@media (max-width: 768px) {
-			.container {
-				padding: 10px;
-			}
-			
-			.header h1 {
-				font-size: 2em;
-			}
-			
-			.stats {
-				grid-template-columns: 1fr;
-			}
-			
-			.filter-row {
-				flex-direction: column;
-				align-items: stretch;
-			}
-			
-			.package-header {
-				flex-direction: column;
-				align-items: flex-start;
-				gap: 10px;
-			}
-		}
+		.empty-msg { color: rgb(128, 128, 128); padding: 20px 0; }
 	</style>
 </head>
 <body>
-	<div class="container">
-		<div class="main-content">
-			<div class="header">
-				<div class="header-content">
-					<h1>{{.Title}}</h1>
-					<div class="subtitle">Interactive Coverage Explorer</div>
-				</div>
-			</div>
-
-			<div class="tab-bar">
-				<button class="tab-btn active" data-tab="coverage" onclick="switchTab('coverage')">Coverage</button>
-				<button class="tab-btn" data-tab="diff" onclick="switchTab('diff')">Diff</button>
-				<button class="tab-btn" data-tab="scripts" onclick="switchTab('scripts')">Scripts</button>
-			</div>
-
-			<div id="coverage-view" class="tab-content">
-
-			<div class="summary">
-				<h2>Coverage Summary</h2>
-				<div class="stats">
-					<div class="stat">
-						<div class="stat-label">Total Packages</div>
-						<div class="stat-value">{{.Summary.TotalPackages}}</div>
-						<div class="progress-bar">
-							<div class="progress-fill" style="width: 100%"></div>
-						</div>
-					</div>
-					<div class="stat">
-						<div class="stat-label">Total Lines</div>
-						<div class="stat-value">{{.Summary.TotalLines}}</div>
-						<div class="progress-bar">
-							<div class="progress-fill" style="width: 100%"></div>
-						</div>
-					</div>
-					<div class="stat">
-						<div class="stat-label">Covered Lines</div>
-						<div class="stat-value">{{.Summary.CoveredLines}}</div>
-						<div class="progress-bar">
-							<div class="progress-fill" style="width: {{printf "%.0f" (mult .Summary.CoverageRate 100)}}%"></div>
-						</div>
-					</div>
-					<div class="stat">
-						<div class="stat-label">Coverage Rate</div>
-						<div class="stat-value coverage-rate">{{printf "%.1f" (mult .Summary.CoverageRate 100)}}%</div>
-						<div class="progress-bar">
-							<div class="progress-fill" style="width: {{printf "%.0f" (mult .Summary.CoverageRate 100)}}%"></div>
-						</div>
-					</div>
-				</div>
-			</div>
-
-			<div class="controls">
-				<h3>Filter Packages</h3>
-				<div class="filter-row">
-					<div class="filter-group">
-						<label for="filter">Package Pattern</label>
-						<input type="text" id="filter" placeholder="e.g., github.com/user/*">
-					</div>
-					<div class="filter-group">
-						<label for="minCov">Min Coverage %</label>
-						<input type="number" id="minCov" placeholder="0" step="0.1" min="0" max="100">
-					</div>
-					<div class="filter-group">
-						<label for="maxCov">Max Coverage %</label>
-						<input type="number" id="maxCov" placeholder="100" step="0.1" min="0" max="100">
-					</div>
-					<div class="filter-group">
-						<label>&nbsp;</label>
-						<button onclick="loadPackages()">Apply Filter</button>
-					</div>
-				</div>
-			</div>
-
-			<div class="packages">
-				<h3>Packages</h3>
-				<div id="packages-list">
-					<div class="loading">Loading packages...</div>
-				</div>
-			</div>
-
-			</div><!-- end #coverage-view -->
-
-			<div id="diff-view" class="tab-content" style="display:none">
-				<div class="summary" id="diff-summary">
-					<h2>Coverage Diff</h2>
-					<div id="diff-summary-bar" style="padding:20px 0;">
-						<div class="loading">Loading diff data...</div>
-					</div>
-				</div>
-				<div class="packages" id="diff-packages">
-					<h3>Package Diffs</h3>
-					<div id="diff-packages-list"></div>
-				</div>
-			</div>
-
-			<div id="scripts-view" class="tab-content" style="display:none">
-				<div class="summary">
-					<h2>Script Attribution</h2>
-					<p style="color:#718096;">Scripttest files and the packages they cover.</p>
-				</div>
-				<div class="packages">
-					<h3>Scripts</h3>
-					<div id="scripts-list">
-						<div class="loading">Loading scripts...</div>
-					</div>
-				</div>
-				<div id="script-detail" style="display:none; padding:25px;">
-					<h3 id="script-detail-name" style="margin-top:0;"></h3>
-					<div id="script-detail-packages" style="margin-bottom:15px;"></div>
-					<pre id="script-detail-lines" style="background:#f7fafc; padding:15px; border-radius:8px; overflow-x:auto; font-size:0.9em; line-height:1.8;"></pre>
-				</div>
-			</div>
-
+	<div id="topbar">
+		<div id="nav">
+			<span style="color:rgb(200,200,200);">{{.Title}}</span>
 		</div>
+		<div class="tab-bar">
+			<button class="tab-btn active" data-tab="coverage" onclick="switchTab('coverage')">coverage</button>
+			<button class="tab-btn" data-tab="diff" onclick="switchTab('diff')">diff</button>
+			<button class="tab-btn" data-tab="scripts" onclick="switchTab('scripts')">scripts</button>
+		</div>
+		<div id="legend">
+			<span class="cov0">not covered</span>
+			<span class="cov-mid">partial</span>
+			<span class="cov-high">covered</span>
+		</div>
+	</div>
+
+	<div id="content">
+
+		<div id="coverage-view" class="tab-content">
+			<div class="summary-line">
+				<span class="label">packages:</span> <span class="value">{{.Summary.TotalPackages}}</span>
+				&nbsp;&nbsp;
+				<span class="label">lines:</span> <span class="value">{{.Summary.TotalLines}}</span>
+				&nbsp;&nbsp;
+				<span class="label">covered:</span> <span class="value">{{.Summary.CoveredLines}}</span>
+				&nbsp;&nbsp;
+				<span class="label">rate:</span>
+				<span class="value {{if lt .Summary.CoverageRate 0.5}}cov-low{{else if lt .Summary.CoverageRate 0.8}}cov-mid{{else}}cov-high{{end}}">{{printf "%.1f" (mult .Summary.CoverageRate 100)}}%</span>
+			</div>
+
+			<div class="filter-bar">
+				<input type="text" id="filter" placeholder="pattern" size="30">
+				<input type="number" id="minCov" placeholder="min%" size="5" step="0.1" min="0" max="100">
+				<input type="number" id="maxCov" placeholder="max%" size="5" step="0.1" min="0" max="100">
+				<button onclick="loadPackages()">filter</button>
+			</div>
+
+			<div id="packages-list"></div>
+		</div>
+
+		<div id="diff-view" class="tab-content" style="display:none">
+			<div id="diff-summary-bar"></div>
+			<div class="section-header">package diffs</div>
+			<div id="diff-packages-list"></div>
+		</div>
+
+		<div id="scripts-view" class="tab-content" style="display:none">
+			<div id="scripts-list"></div>
+			<div id="script-detail" style="display:none">
+				<div class="section-header" id="script-detail-name"></div>
+				<div id="script-detail-packages" style="padding:4px 0;"></div>
+				<pre class="script-pre" id="script-detail-lines"></pre>
+			</div>
+		</div>
+
 	</div>
 
 	<script>
@@ -538,225 +228,153 @@ const indexTemplate = `<!DOCTYPE html>
 			document.getElementById(name + '-view').style.display = '';
 			document.querySelector('[data-tab="' + name + '"]').classList.add('active');
 		}
-	</script>
 
-	<script>
+		function covClass(rate) {
+			if (rate >= 0.8) return 'cov-high';
+			if (rate >= 0.5) return 'cov-mid';
+			return 'cov-low';
+		}
+
+		function deltaClass(d) {
+			if (d > 0) return 'delta-pos';
+			if (d < 0) return 'delta-neg';
+			return 'delta-zero';
+		}
+
+		function pct(v) { return (v * 100).toFixed(1) + '%'; }
+
 		function loadPackages() {
-			const filter = document.getElementById('filter').value;
-			const minCov = document.getElementById('minCov').value;
-			const maxCov = document.getElementById('maxCov').value;
-			
-			let url = '/api/packages?';
+			var filter = document.getElementById('filter').value;
+			var minCov = document.getElementById('minCov').value;
+			var maxCov = document.getElementById('maxCov').value;
+			var url = '/api/packages?';
 			if (filter) url += 'pattern=' + encodeURIComponent(filter) + '&';
 			if (minCov) url += 'min_coverage=' + (parseFloat(minCov) / 100) + '&';
 			if (maxCov) url += 'max_coverage=' + (parseFloat(maxCov) / 100) + '&';
-			
-			document.getElementById('packages-list').innerHTML = '<div class="loading">Loading packages...</div>';
-			
+
 			fetch(url)
-				.then(response => response.json())
-				.then(data => {
-					const container = document.getElementById('packages-list');
-					if (data.length === 0) {
-						container.innerHTML = '<div class="loading">No packages match the filter criteria.</div>';
+				.then(function(r) { return r.json(); })
+				.then(function(data) {
+					var c = document.getElementById('packages-list');
+					if (!data || data.length === 0) {
+						c.innerHTML = '<div class="empty-msg">no packages match filter</div>';
 						return;
 					}
-					
-					let html = '';
-					data.forEach(pkg => {
-						const coverageClass = pkg.CoverageRate > 0.8 ? 'coverage-high' : 
-											pkg.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
-						const packageId = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
-						
-						html += ` + "`" + `
-							<div class="package">
-								<div class="package-header" onclick="togglePackage('${packageId}')">
-									<span class="package-name">${pkg.ImportPath}</span>
-									<div style="display: flex; align-items: center; gap: 15px;">
-										<span class="package-coverage ${coverageClass}">
-											${(pkg.CoverageRate * 100).toFixed(1)}% (${pkg.CoveredLines}/${pkg.TotalLines})
-										</span>
-										<span class="expand-icon" id="icon-${packageId}">▶</span>
-									</div>
-								</div>
-								<div class="package-content" id="content-${packageId}">
-						` + "`" + `;
-						
+					var html = '';
+					data.forEach(function(pkg) {
+						var id = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+						html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
+							'<span class="pkg-name">' + pkg.ImportPath + '</span>' +
+							'<span class="pkg-cov ' + covClass(pkg.CoverageRate) + '">' +
+							pct(pkg.CoverageRate) + ' (' + pkg.CoveredLines + '/' + pkg.TotalLines + ')' +
+							'</span></div>' +
+							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 						if (pkg.Functions && pkg.Functions.length > 0) {
-							pkg.Functions.forEach(fn => {
-								const fnCoverageClass = fn.CoverageRate > 0.8 ? 'coverage-high' : 
-													   fn.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
-								html += ` + "`" + `
-									<div class="function">
-										<span class="function-name">${fn.Name}</span>
-										<span class="function-coverage ${fnCoverageClass}">${(fn.CoverageRate * 100).toFixed(1)}%</span>
-									</div>
-								` + "`" + `;
+							pkg.Functions.forEach(function(fn) {
+								html += '<div class="fn-row">' +
+									'<span class="fn-name">' + fn.Name + '</span>' +
+									'<span class="fn-cov ' + covClass(fn.CoverageRate) + '">' + pct(fn.CoverageRate) + '</span>' +
+									'</div>';
 							});
-						} else {
-							html += '<div class="function">No functions found</div>';
 						}
-						
-						html += '</div></div>';
+						html += '</div>';
 					});
-					
-					container.innerHTML = html;
-				})
-				.catch(error => {
-					console.error('Error loading packages:', error);
-					document.getElementById('packages-list').innerHTML = 
-						'<div class="loading">Error loading packages. Please try again.</div>';
+					c.innerHTML = html;
 				});
 		}
 
-		function togglePackage(packageId) {
-			const content = document.getElementById('content-' + packageId);
-			const icon = document.getElementById('icon-' + packageId);
-			
-			if (content.classList.contains('expanded')) {
-				content.classList.remove('expanded');
-				icon.classList.remove('expanded');
-				content.style.display = 'none';
-				icon.textContent = '▶';
-			} else {
-				content.classList.add('expanded');
-				icon.classList.add('expanded');
-				content.style.display = 'block';
-				icon.textContent = '▼';
-			}
+		function togglePkg(id) {
+			var el = document.getElementById('fns-' + id);
+			el.style.display = el.style.display === 'none' ? '' : 'none';
 		}
 
-		// Load packages on page load
-		document.addEventListener('DOMContentLoaded', function() {
-			loadPackages();
-		});
-
+		// Diff
 		function loadDiff() {
 			fetch('/api/diff')
-				.then(function(resp) {
-					if (resp.status === 404) {
+				.then(function(r) {
+					if (r.status === 404) {
 						document.getElementById('diff-summary-bar').innerHTML =
-							'<div style="color:#718096;">No baseline configured. Start the server with <code>-baseline</code> to enable diff view.</div>';
-						document.getElementById('diff-packages-list').innerHTML = '';
+							'<div class="empty-msg">no baseline configured (use -baseline flag)</div>';
 						return null;
 					}
-					return resp.json();
+					return r.json();
 				})
-				.then(function(summary) {
-					if (!summary) return;
-					var arrow = summary.Delta > 0 ? '&#9650;' : summary.Delta < 0 ? '&#9660;' : '&#9654;';
-					var color = summary.Delta > 0 ? '#38a169' : summary.Delta < 0 ? '#e53e3e' : '#718096';
+				.then(function(s) {
+					if (!s) return;
 					document.getElementById('diff-summary-bar').innerHTML =
-						'<div class="stats">' +
-						'<div class="stat"><div class="stat-label">Baseline</div><div class="stat-value">' + (summary.BaselineCoverage * 100).toFixed(1) + '%</div></div>' +
-						'<div class="stat"><div class="stat-label">Current</div><div class="stat-value">' + (summary.CurrentCoverage * 100).toFixed(1) + '%</div></div>' +
-						'<div class="stat"><div class="stat-label">Delta</div><div class="stat-value" style="color:' + color + '">' + arrow + ' ' + (summary.Delta > 0 ? '+' : '') + (summary.Delta * 100).toFixed(1) + '%</div></div>' +
-						'<div class="stat"><div class="stat-label">Improved / Regressed / Unchanged</div><div class="stat-value">' + summary.PackagesImproved + ' / ' + summary.PackagesRegressed + ' / ' + summary.PackagesUnchanged + '</div></div>' +
+						'<div class="diff-summary">' +
+						'<div class="diff-stat"><div class="label">baseline</div><div class="value">' + pct(s.BaselineCoverage) + '</div></div>' +
+						'<div class="diff-stat"><div class="label">current</div><div class="value">' + pct(s.CurrentCoverage) + '</div></div>' +
+						'<div class="diff-stat"><div class="label">delta</div><div class="value ' + deltaClass(s.Delta) + '">' + (s.Delta > 0 ? '+' : '') + pct(s.Delta) + '</div></div>' +
+						'<div class="diff-stat"><div class="label">improved/regressed/unchanged</div><div class="value">' +
+						s.PackagesImproved + '/' + s.PackagesRegressed + '/' + s.PackagesUnchanged + '</div></div>' +
 						'</div>';
 					loadDiffPackages();
-				})
-				.catch(function(err) {
-					document.getElementById('diff-summary-bar').innerHTML =
-						'<div style="color:#e53e3e;">Error loading diff: ' + err + '</div>';
 				});
 		}
 
 		function loadDiffPackages() {
-			// Fetch all packages via individual queries: first get summary to know packages exist,
-			// then fetch package list from /api/packages and diff each.
 			fetch('/api/packages')
 				.then(function(r) { return r.json(); })
 				.then(function(pkgs) {
-					var paths = pkgs.map(function(p) { return p.ImportPath; });
-					// Also collect baseline-only packages from diff summary
-					return Promise.all(paths.map(function(path) {
-						return fetch('/api/diff?package=' + encodeURIComponent(path))
+					return Promise.all(pkgs.map(function(p) {
+						return fetch('/api/diff?package=' + encodeURIComponent(p.ImportPath))
 							.then(function(r) { return r.ok ? r.json() : null; });
 					}));
 				})
 				.then(function(diffs) {
 					var list = diffs.filter(function(d) { return d !== null; });
 					list.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
-					var container = document.getElementById('diff-packages-list');
+					var c = document.getElementById('diff-packages-list');
 					if (list.length === 0) {
-						container.innerHTML = '<div class="loading">No package diffs available.</div>';
+						c.innerHTML = '<div class="empty-msg">no diffs</div>';
 						return;
 					}
 					var html = '';
 					list.forEach(function(pd) {
-						var color = pd.Delta > 0 ? '#38a169' : pd.Delta < 0 ? '#e53e3e' : '#718096';
-						var arrow = pd.Delta > 0 ? '&#9650;' : pd.Delta < 0 ? '&#9660;' : '';
-						var pkgId = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
-						html += '<div class="package">' +
-							'<div class="package-header" onclick="togglePackage(\'' + pkgId + '\')">' +
-							'<span class="package-name">' + pd.ImportPath + '</span>' +
-							'<div style="display:flex;align-items:center;gap:15px;">' +
-							'<span style="color:' + color + ';font-weight:600;">' + arrow + ' ' + (pd.Delta > 0 ? '+' : '') + (pd.Delta * 100).toFixed(1) + '%</span>' +
-							'<span style="color:#718096;font-size:0.85em;">' + (pd.BaselineRate * 100).toFixed(1) + '% &rarr; ' + (pd.CurrentRate * 100).toFixed(1) + '%</span>' +
-							'<span class="expand-icon" id="icon-' + pkgId + '">&#9654;</span>' +
-							'</div></div>' +
-							'<div class="package-content" id="content-' + pkgId + '">';
+						var id = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+						html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
+							'<span class="pkg-name">' + pd.ImportPath + '</span>' +
+							'<span class="pkg-cov"><span class="' + deltaClass(pd.Delta) + '">' +
+							(pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
+							'<span class="cov-none">' + pct(pd.BaselineRate) + ' &rarr; ' + pct(pd.CurrentRate) + '</span>' +
+							'</span></div>' +
+							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 						if (pd.Functions && pd.Functions.length > 0) {
 							pd.Functions.forEach(function(fn) {
-								var fc = fn.Delta > 0 ? '#38a169' : fn.Delta < 0 ? '#e53e3e' : '#718096';
-								var fa = fn.Delta > 0 ? '&#9650;' : fn.Delta < 0 ? '&#9660;' : '';
-								html += '<div class="function">' +
-									'<span class="function-name">' + fn.Name + '</span>' +
-									'<span style="color:' + fc + ';font-weight:600;padding:4px 8px;border-radius:4px;font-size:0.85em;">' +
-									fa + ' ' + (fn.Delta > 0 ? '+' : '') + (fn.Delta * 100).toFixed(1) + '% (' + (fn.BaselineRate * 100).toFixed(1) + '% &rarr; ' + (fn.CurrentRate * 100).toFixed(1) + '%)</span>' +
-									'</div>';
+								html += '<div class="fn-row">' +
+									'<span class="fn-name">' + fn.Name + '</span>' +
+									'<span class="fn-cov ' + deltaClass(fn.Delta) + '">' +
+									(fn.Delta > 0 ? '+' : '') + pct(fn.Delta) +
+									'</span></div>';
 							});
-						} else {
-							html += '<div class="function">No function diffs</div>';
 						}
-						html += '</div></div>';
+						html += '</div>';
 					});
-					container.innerHTML = html;
+					c.innerHTML = html;
 				});
 		}
 
-		// Lazy-load tab data on first switch.
-		var diffLoaded = false;
-		var scriptsLoaded = false;
-		var origSwitchTab = switchTab;
-		switchTab = function(name) {
-			origSwitchTab(name);
-			if (name === 'diff' && !diffLoaded) {
-				diffLoaded = true;
-				loadDiff();
-			}
-			if (name === 'scripts' && !scriptsLoaded) {
-				scriptsLoaded = true;
-				loadScriptsList();
-			}
-		};
-
+		// Scripts
 		function loadScriptsList() {
 			fetch('/api/scripts')
 				.then(function(r) { return r.json(); })
 				.then(function(list) {
-					var container = document.getElementById('scripts-list');
+					var c = document.getElementById('scripts-list');
 					if (!list || list.length === 0) {
-						container.innerHTML = '<div class="loading">No scripts loaded. Start the server with <code>-scripts</code> to enable script attribution.</div>';
+						c.innerHTML = '<div class="empty-msg">no scripts loaded (use -scripts flag)</div>';
 						return;
 					}
 					list.sort(function(a, b) { return a.name < b.name ? -1 : 1; });
-					var html = '';
+					var html = '<div class="section-header">scripts</div>';
 					list.forEach(function(s) {
-						var sid = 'script_' + s.name.replace(/[^a-zA-Z0-9]/g, '_');
-						html += '<div class="package">' +
-							'<div class="package-header" onclick="loadScriptDetail(\'' + s.name + '\')">' +
-							'<span class="package-name">' + s.name + '</span>' +
-							'<div style="display:flex;align-items:center;gap:15px;">' +
-							'<span style="color:#718096;font-size:0.85em;">' + s.line_count + ' lines</span>' +
-							(s.package_count > 0 ? '<span class="package-coverage coverage-high">' + s.package_count + ' pkg' + (s.package_count !== 1 ? 's' : '') + '</span>' : '') +
-							'</div></div></div>';
+						html += '<div class="pkg-row" onclick="loadScriptDetail(\'' + s.name + '\')">' +
+							'<span class="pkg-name">' + s.name + '</span>' +
+							'<span class="pkg-cov cov-none">' + s.line_count + ' lines' +
+							(s.package_count > 0 ? ', ' + s.package_count + ' pkg' + (s.package_count !== 1 ? 's' : '') : '') +
+							'</span></div>';
 					});
-					container.innerHTML = html;
-				})
-				.catch(function(err) {
-					document.getElementById('scripts-list').innerHTML =
-						'<div class="loading">Error loading scripts: ' + err + '</div>';
+					c.innerHTML = html;
 				});
 		}
 
@@ -765,57 +383,46 @@ const indexTemplate = `<!DOCTYPE html>
 				.then(function(r) { return r.json(); })
 				.then(function(info) {
 					document.getElementById('script-detail-name').textContent = info.name;
-
-					// Render package links
 					var pkgHtml = '';
 					if (info.packages && info.packages.length > 0) {
-						pkgHtml = '<strong>Covered packages:</strong> ';
+						pkgHtml = 'covers: ';
 						info.packages.forEach(function(p, i) {
 							if (i > 0) pkgHtml += ', ';
-							pkgHtml += '<a href="#" style="color:#667eea;" onclick="switchTab(\'coverage\');document.getElementById(\'filter\').value=\'' +
+							pkgHtml += '<a href="#" onclick="switchTab(\'coverage\');document.getElementById(\'filter\').value=\'' +
 								p.replace(/'/g, "\\'") + '\';loadPackages();return false;">' + p + '</a>';
 						});
 					} else {
-						pkgHtml = '<span style="color:#718096;">No package coverage correlation found.</span>';
+						pkgHtml = '<span class="cov-none">no coverage correlation</span>';
 					}
 					document.getElementById('script-detail-packages').innerHTML = pkgHtml;
-
-					// Render lines with color coding
 					var pre = document.getElementById('script-detail-lines');
 					var html = '';
 					info.lines.forEach(function(ln) {
-						var color = '#2d3748';
-						if (ln.kind === 'comment') color = '#718096';
-						else if (ln.kind === 'file-header') color = '#667eea';
-						else if (ln.kind === 'blank') color = '#2d3748';
-						else if (ln.kind === 'condition') color = '#dd6b20';
-						else if (ln.executed) color = '#38a169';
+						var cls = 'line-' + ln.kind;
 						var num = String(ln.number).padStart(4, ' ');
-						var escaped = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-						html += '<span style="color:#a0aec0;">' + num + '</span>  <span style="color:' + color + ';">' + escaped + '</span>\n';
+						var text = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+						html += '<span class="line-num">' + num + '</span>  <span class="' + cls + '">' + text + '</span>\n';
 					});
 					pre.innerHTML = html;
 					document.getElementById('script-detail').style.display = '';
-				})
-				.catch(function(err) {
-					document.getElementById('script-detail').style.display = 'none';
-					alert('Error loading script: ' + err);
 				});
 		}
 
-		// Add keyboard shortcuts
+		// Lazy-load tab data.
+		var diffLoaded = false, scriptsLoaded = false;
+		var origSwitch = switchTab;
+		switchTab = function(name) {
+			origSwitch(name);
+			if (name === 'diff' && !diffLoaded) { diffLoaded = true; loadDiff(); }
+			if (name === 'scripts' && !scriptsLoaded) { scriptsLoaded = true; loadScriptsList(); }
+		};
+
+		document.addEventListener('DOMContentLoaded', function() { loadPackages(); });
+
 		document.addEventListener('keydown', function(e) {
-			if (e.ctrlKey || e.metaKey) {
-				switch(e.key) {
-					case 'f':
-						e.preventDefault();
-						document.getElementById('filter').focus();
-						break;
-					case 'r':
-						e.preventDefault();
-						loadPackages();
-						break;
-				}
+			if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+				e.preventDefault();
+				document.getElementById('filter').focus();
 			}
 		});
 	</script>

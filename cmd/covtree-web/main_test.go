@@ -148,12 +148,12 @@ func TestIndexTemplate(t *testing.T) {
 		t.Errorf("Expected body to contain title 'Test Coverage Report'")
 	}
 
-	if !strings.Contains(body, "Coverage Summary") {
-		t.Errorf("Expected body to contain 'Coverage Summary'")
+	if !strings.Contains(body, "packages:") {
+		t.Errorf("Expected body to contain 'packages:'")
 	}
 
-	if !strings.Contains(body, "Interactive Coverage Explorer") {
-		t.Errorf("Expected body to contain 'Interactive Coverage Explorer'")
+	if !strings.Contains(body, "coverage") {
+		t.Errorf("Expected body to contain 'coverage'")
 	}
 }
 
