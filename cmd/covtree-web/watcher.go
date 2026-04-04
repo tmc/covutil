@@ -129,7 +129,8 @@ func (ws *WatchedWebServer) reloadCoverageData() {
 	newState := &ServerState{
 		Tree:     newTree,
 		Baseline: oldState.Baseline,
-		Scripts:  oldState.Scripts,
+		// TODO: reload scripts and per-script coverage when coverage data changes.
+		Scripts: oldState.Scripts,
 	}
 	if newState.Baseline != nil {
 		newState.Diff = newTree.Diff(newState.Baseline)

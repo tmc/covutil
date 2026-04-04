@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -334,6 +335,7 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 			PackageCount: len(info.Packages),
 		})
 	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	json.NewEncoder(w).Encode(list)
 }
 

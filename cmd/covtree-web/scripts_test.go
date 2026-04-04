@@ -22,8 +22,8 @@ func TestClassifyLine(t *testing.T) {
 		{"-- src/main.go --", false, "file-header"},
 		{"", false, "blank"},
 		{"   ", false, "blank"},
-		{"module example.com", true, "command"},  // file body content
-		{"package main", true, "command"},         // file body content
+		{"module example.com", true, "file-content"}, // file body content
+		{"package main", true, "file-content"},        // file body content
 		{"-- next.go --", true, "file-header"},    // file-header even in body
 		{"", true, "blank"},                       // blank even in body
 	}
@@ -58,11 +58,11 @@ package main
 		"command",     // stdout 'PASS'
 		"blank",       // empty line
 		"file-header", // -- go.mod --
-		"command",     // module example.com (file body)
-		"blank",       // empty line
-		"command",     // go 1.21 (file body)
-		"file-header", // -- main.go --
-		"command",     // package main (file body)
+		"file-content", // module example.com (file body)
+		"blank",        // empty line
+		"file-content", // go 1.21 (file body)
+		"file-header",  // -- main.go --
+		"file-content", // package main (file body)
 	}
 	for i, want := range wantKinds {
 		if lines[i].Kind != want {

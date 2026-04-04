@@ -1,6 +1,9 @@
 package covtree
 
-import "sort"
+import (
+	"math"
+	"sort"
+)
 
 // CoverageDiff holds the result of comparing two CoverageTrees.
 type CoverageDiff struct {
@@ -189,12 +192,12 @@ func computeSummary(d *CoverageDiff, baseline, current *CoverageTree) DiffSummar
 
 	for _, pd := range d.Packages {
 		switch {
+		case math.Abs(pd.Delta) < 1e-9:
+			s.PackagesUnchanged++
 		case pd.Delta > 0:
 			s.PackagesImproved++
-		case pd.Delta < 0:
-			s.PackagesRegressed++
 		default:
-			s.PackagesUnchanged++
+			s.PackagesRegressed++
 		}
 	}
 	return s

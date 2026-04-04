@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,7 +41,7 @@ func classifyLine(line string, inFileBody bool) string {
 	}
 	if inFileBody {
 		// Lines after a file-header are embedded file content, not commands.
-		return "command"
+		return "file-content"
 	}
 	if strings.HasPrefix(trimmed, "#") {
 		return "comment"
@@ -54,7 +55,7 @@ func classifyLine(line string, inFileBody bool) string {
 // parseScriptLines reads a txtar-style script and classifies each line.
 func parseScriptLines(data []byte) []ScriptLine {
 	var lines []ScriptLine
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	num := 0
 	inFileBody := false
 	for scanner.Scan() {
@@ -103,9 +104,9 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 			scriptCovDir := filepath.Join(coverageRoot, name)
 			if st, err := os.Stat(scriptCovDir); err == nil && st.IsDir() {
 				info.CoverDir = scriptCovDir
-				st := covtree.NewCoverageTree()
-				if err := st.LoadFromNestedRepository(scriptCovDir); err == nil {
-					for importPath := range st.Packages {
+				covTree := covtree.NewCoverageTree()
+				if err := covTree.LoadFromNestedRepository(scriptCovDir); err == nil {
+					for importPath := range covTree.Packages {
 						info.Packages = append(info.Packages, importPath)
 					}
 				}
