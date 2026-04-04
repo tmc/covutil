@@ -1,11 +1,14 @@
 package covtree
 
 import (
+	"bufio"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/covutil/internal/coverage"
@@ -251,6 +254,165 @@ func (ct *CoverageTree) LoadFromFSWithBase(fsys fs.FS, root string, basePath str
 	return nil
 }
 
+// LoadFromProfile loads coverage data from a text coverage profile file,
+// as produced by "go test -coverprofile" or "go tool covdata textfmt".
+//
+// The expected format is:
+//
+//	mode: set
+//	github.com/pkg/file.go:10.20,12.2 1 1
+//	github.com/pkg/file.go:14.30,16.2 1 0
+//
+// Each line after the mode line describes a coverage block:
+// file:startLine.startCol,endLine.endCol numStmt count
+func (ct *CoverageTree) LoadFromProfile(filename string) error {
+	f, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	type block struct {
+		startLine, startCol uint32
+		endLine, endCol     uint32
+		count               uint32
+	}
+
+	// fileBlocks maps "pkg/import/path" -> "file.go" -> []block
+	type fileKey struct {
+		pkgPath string
+		file    string
+	}
+	var order []fileKey
+	seen := make(map[fileKey]bool)
+	blocks := make(map[fileKey][]block)
+
+	scanner := bufio.NewScanner(f)
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := scanner.Text()
+		if lineNum == 1 {
+			if !strings.HasPrefix(line, "mode:") {
+				return fmt.Errorf("bad coverage profile: expected mode line, got %q", line)
+			}
+			continue
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		// Parse: file:startLine.startCol,endLine.endCol numStmt count
+		// First split off the file:positions from the two trailing numbers.
+		firstSpace := strings.IndexByte(line, ' ')
+		if firstSpace < 0 {
+			return fmt.Errorf("bad coverage profile line %d: %q", lineNum, line)
+		}
+		filePos := line[:firstSpace]
+		rest := strings.TrimSpace(line[firstSpace+1:])
+
+		// rest is "numStmt count"
+		fields := strings.Fields(rest)
+		if len(fields) != 2 {
+			return fmt.Errorf("bad coverage profile line %d: %q", lineNum, line)
+		}
+		count, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			return fmt.Errorf("bad count on line %d: %w", lineNum, err)
+		}
+
+		// filePos is "file:startLine.startCol,endLine.endCol"
+		colonIdx := strings.LastIndexByte(filePos, ':')
+		if colonIdx < 0 {
+			return fmt.Errorf("bad coverage profile line %d: no colon in %q", lineNum, filePos)
+		}
+		filePath := filePos[:colonIdx]
+		positions := filePos[colonIdx+1:]
+
+		// positions is "startLine.startCol,endLine.endCol"
+		parts := strings.SplitN(positions, ",", 2)
+		if len(parts) != 2 {
+			return fmt.Errorf("bad positions on line %d: %q", lineNum, positions)
+		}
+		startParts := strings.SplitN(parts[0], ".", 2)
+		endParts := strings.SplitN(parts[1], ".", 2)
+		if len(startParts) != 2 || len(endParts) != 2 {
+			return fmt.Errorf("bad positions on line %d: %q", lineNum, positions)
+		}
+
+		sl, _ := strconv.ParseUint(startParts[0], 10, 32)
+		sc, _ := strconv.ParseUint(startParts[1], 10, 32)
+		el, _ := strconv.ParseUint(endParts[0], 10, 32)
+		ec, _ := strconv.ParseUint(endParts[1], 10, 32)
+
+		// Derive package path: everything before the last path segment containing ".go".
+		lastSlash := strings.LastIndexByte(filePath, '/')
+		var pkgPath, baseName string
+		if lastSlash >= 0 {
+			pkgPath = filePath[:lastSlash]
+			baseName = filePath[lastSlash+1:]
+		} else {
+			pkgPath = "."
+			baseName = filePath
+		}
+
+		key := fileKey{pkgPath, baseName}
+		if !seen[key] {
+			seen[key] = true
+			order = append(order, key)
+		}
+		blocks[key] = append(blocks[key], block{
+			startLine: uint32(sl),
+			startCol:  uint32(sc),
+			endLine:   uint32(el),
+			endCol:    uint32(ec),
+			count:     uint32(count),
+		})
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+
+	// Build packages grouped by pkgPath.
+	pkgFuncs := make(map[string][]*FunctionNode)
+	for _, key := range order {
+		fn := &FunctionNode{
+			Name: key.file,
+			File: key.pkgPath + "/" + key.file,
+		}
+		for _, b := range blocks[key] {
+			fn.Units = append(fn.Units, CoverableUnitNode{
+				StartLine: b.startLine,
+				StartCol:  b.startCol,
+				EndLine:   b.endLine,
+				EndCol:    b.endCol,
+				Count:     b.count,
+				Covered:   b.count > 0,
+			})
+		}
+		pkgFuncs[key.pkgPath] = append(pkgFuncs[key.pkgPath], fn)
+	}
+
+	for pkgPath, fns := range pkgFuncs {
+		parts := strings.Split(pkgPath, "/")
+		pkg := &PackageNode{
+			ImportPath: pkgPath,
+			Name:       parts[len(parts)-1],
+			Functions:  fns,
+			Metadata:   make(map[string]string),
+		}
+		for k, v := range ct.Metadata {
+			pkg.Metadata[k] = v
+		}
+		ct.Packages[pkgPath] = pkg
+		ct.addToDirectoryTree(pkg)
+	}
+
+	ct.calculateCoverage()
+	return nil
+}
+
 // scanForCoverageDirectoriesFS recursively scans the given filesystem for coverage data directories
 func (ct *CoverageTree) scanForCoverageDirectoriesFS(fsys fs.FS, root string, opts *LoadOptions) ([]string, error) {
 	var coverageDirs []string
@@ -359,9 +521,7 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 		counters := make(map[uint32]map[uint32][]uint32)
 		for _, counterFile := range pod.CounterDataFiles {
 			if err := ct.loadCounterFile(counterFile, counters); err != nil {
-				// Skip counter loading if it fails - we can still provide function info
-				// This is a workaround for "short read on string table" issue
-				break
+				continue
 			}
 		}
 
@@ -414,15 +574,10 @@ func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map
 		return err
 	}
 
-	for {
-		hasNext, err := reader.BeginNextSegment()
-		if err != nil {
-			return err
-		}
-		if !hasNext {
-			break
-		}
-
+	// The constructor already reads the preamble for the first segment,
+	// so read functions directly. BeginNextSegment advances to subsequent
+	// segments only.
+	readFuncs := func() error {
 		for {
 			var payload decodecounter.FuncPayload
 			hasFunc, err := reader.NextFunc(&payload)
@@ -432,11 +587,27 @@ func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map
 			if !hasFunc {
 				break
 			}
-
 			if counters[payload.PkgIdx] == nil {
 				counters[payload.PkgIdx] = make(map[uint32][]uint32)
 			}
 			counters[payload.PkgIdx][payload.FuncIdx] = payload.Counters
+		}
+		return nil
+	}
+
+	if err := readFuncs(); err != nil {
+		return err
+	}
+	for {
+		hasNext, err := reader.BeginNextSegment()
+		if err != nil {
+			return err
+		}
+		if !hasNext {
+			break
+		}
+		if err := readFuncs(); err != nil {
+			return err
 		}
 	}
 
