@@ -2,6 +2,8 @@ package scripttest
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -32,11 +34,12 @@ func TestWrapExecCmd(t *testing.T) {
 
 	coverDir := t.TempDir()
 	var coverages []CommandCoverage
+	var covMu sync.Mutex
 	loader := func(_ string) (*covutil.Pod, error) {
 		return nil, nil
 	}
 
-	wrapExecCmd(engine, hook, coverDir, &coverages, loader)
+	wrapExecCmd(engine, hook, coverDir, &covMu, &coverages, loader)
 
 	// Verify the command was replaced.
 	wrapped := engine.Cmds["exec"]
@@ -51,25 +54,112 @@ func TestWrapExecCmd(t *testing.T) {
 	}
 }
 
-func TestPerCommandCoverageHook(t *testing.T) {
-	hook := PerCommandCoverageHook()
-	if hook == nil {
-		t.Fatal("PerCommandCoverageHook returned nil")
+func TestWrapExecCmdLoaderPaths(t *testing.T) {
+	engine := script.NewEngine()
+	coverDir := t.TempDir()
+
+	var mu sync.Mutex
+	var loadedDirs []string
+	loader := func(dir string) (*covutil.Pod, error) {
+		mu.Lock()
+		loadedDirs = append(loadedDirs, dir)
+		mu.Unlock()
+		return &covutil.Pod{}, nil
 	}
 
-	// Hook should be a no-op.
-	err := hook(context.Background(), PhaseBefore, "exec echo hello", 0)
+	var coverages []CommandCoverage
+	var covMu sync.Mutex
+	wrapExecCmd(engine, nil, coverDir, &covMu, &coverages, loader)
+
+	// Execute two commands via the wrapped exec.
+	ctx := context.Background()
+	state, err := script.NewState(ctx, t.TempDir(), []string{
+		"PATH=" + "/usr/bin:/bin",
+		"GOCOVERDIR=" + coverDir,
+	})
 	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
 
-	err = hook(context.Background(), PhaseAfter, "exec echo hello", 0)
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	for i, args := range [][]string{{"echo", "hello"}, {"echo", "world"}} {
+		waitFn, err := engine.Cmds["exec"].Run(state, args...)
+		if err != nil {
+			t.Fatalf("command %d run: %v", i, err)
+		}
+		if waitFn != nil {
+			waitFn(state)
+		}
+	}
+
+	// Verify loader was called with correct per-command subdir paths.
+	if len(loadedDirs) != 2 {
+		t.Fatalf("loader called %d times, want 2", len(loadedDirs))
+	}
+	for i, dir := range loadedDirs {
+		want := filepath.Join(coverDir, fmt.Sprintf("cmd-%d", i))
+		if dir != want {
+			t.Errorf("loader[%d] dir = %q, want %q", i, dir, want)
+		}
+	}
+
+	// Verify coverages were collected.
+	if len(coverages) != 2 {
+		t.Fatalf("coverages = %d, want 2", len(coverages))
+	}
+	if coverages[0].Command != "exec echo hello" {
+		t.Errorf("coverages[0].Command = %q", coverages[0].Command)
+	}
+	if coverages[1].Command != "exec echo world" {
+		t.Errorf("coverages[1].Command = %q", coverages[1].Command)
 	}
 }
 
-func TestWithCommandHook(t *testing.T) {
+func TestWrapExecCmdNilHook(t *testing.T) {
+	engine := script.NewEngine()
+	coverDir := t.TempDir()
+
+	var coverages []CommandCoverage
+	var mu sync.Mutex
+	loader := func(_ string) (*covutil.Pod, error) {
+		return &covutil.Pod{}, nil
+	}
+
+	// nil hook should work — per-command subdirs still created.
+	wrapExecCmd(engine, nil, coverDir, &mu, &coverages, loader)
+
+	ctx := context.Background()
+	state, err := script.NewState(ctx, t.TempDir(), []string{
+		"PATH=/usr/bin:/bin",
+		"GOCOVERDIR=" + coverDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFn, err := engine.Cmds["exec"].Run(state, "echo", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waitFn != nil {
+		waitFn(state)
+	}
+
+	if len(coverages) != 1 {
+		t.Fatalf("coverages = %d, want 1", len(coverages))
+	}
+}
+
+func TestWithPerCommandCoverage(t *testing.T) {
+	engine := NewCoverageEngine(WithPerCommandCoverage())
+	if !engine.perCommandCoverage {
+		t.Error("expected perCommandCoverage to be true")
+	}
+	if engine.commandHook != nil {
+		t.Error("expected commandHook to be nil with WithPerCommandCoverage")
+	}
+}
+
+func TestWithCommandHookSetsPerCommand(t *testing.T) {
 	called := false
 	hook := func(_ context.Context, _ Phase, _ string, _ int) error {
 		called = true
@@ -77,11 +167,13 @@ func TestWithCommandHook(t *testing.T) {
 	}
 
 	engine := NewCoverageEngine(WithCommandHook(hook))
+	if !engine.perCommandCoverage {
+		t.Error("WithCommandHook should set perCommandCoverage")
+	}
 	if engine.commandHook == nil {
 		t.Fatal("commandHook should be set")
 	}
 
-	// Invoke it to verify it's our hook.
 	engine.commandHook(context.Background(), PhaseBefore, "test", 0)
 	if !called {
 		t.Error("expected hook to be called")

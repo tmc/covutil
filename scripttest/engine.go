@@ -59,8 +59,9 @@ type CoverageEngine struct {
 	coverageDir  string
 	environment  map[string]string
 	binaries     map[string]string // name -> path to instrumented binary
-	commandHook  CommandHook
-	mu           sync.RWMutex
+	commandHook         CommandHook
+	perCommandCoverage  bool
+	mu                  sync.RWMutex
 	coverageData []*covutil.Pod
 }
 
@@ -120,9 +121,20 @@ func WithEnvironment(env map[string]string) Option {
 
 // WithCommandHook sets a hook that is called before and after each exec
 // command in a script. This enables per-command coverage collection.
+// The hook may be nil — per-command GOCOVERDIR subdirectories are always
+// created when this option is used; the hook adds custom before/after logic.
 func WithCommandHook(hook CommandHook) Option {
 	return func(e *CoverageEngine) {
 		e.commandHook = hook
+		e.perCommandCoverage = true
+	}
+}
+
+// WithPerCommandCoverage enables per-command coverage collection using
+// per-command GOCOVERDIR subdirectories. Equivalent to WithCommandHook(nil).
+func WithPerCommandCoverage() Option {
+	return func(e *CoverageEngine) {
+		e.perCommandCoverage = true
 	}
 }
 
@@ -235,8 +247,9 @@ func (e *CoverageEngine) RunScript(name, content string) (*Result, error) {
 
 	// Install per-command coverage hook if configured.
 	var cmdCoverages []CommandCoverage
-	if e.commandHook != nil {
-		wrapExecCmd(engine, e.commandHook, coverDir, &cmdCoverages, func(dir string) (*covutil.Pod, error) {
+	var cmdMu sync.Mutex
+	if e.perCommandCoverage {
+		wrapExecCmd(engine, e.commandHook, coverDir, &cmdMu, &cmdCoverages, func(dir string) (*covutil.Pod, error) {
 			return e.loadCoverageFromDir(dir)
 		})
 	}
