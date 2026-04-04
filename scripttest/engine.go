@@ -305,9 +305,17 @@ func (e *CoverageEngine) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
 	}
 	pod.Labels["source"] = "scripttest"
 	pod.Labels["coverage_dir"] = dir
+	// Derive script name from the coverage directory name when using isolation.
+	// The directory is named "test-<scriptName>-<timestamp>".
+	if base := filepath.Base(dir); strings.HasPrefix(base, "test-") {
+		parts := strings.SplitN(base, "-", 3)
+		if len(parts) >= 2 {
+			pod.Labels["script_name"] = parts[1]
+		}
+	}
 	for k, v := range e.environment {
-		if strings.HasPrefix(k, "COVUTIL_LABEL_") {
-			pod.Labels[strings.TrimPrefix(k, "COVUTIL_LABEL_")] = v
+		if label, ok := strings.CutPrefix(k, "COVUTIL_LABEL_"); ok {
+			pod.Labels[label] = v
 		}
 	}
 
@@ -320,11 +328,11 @@ func (e *CoverageEngine) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
 }
 
 // GetStats returns statistics about the coverage engine.
-func (e *CoverageEngine) GetStats() map[string]interface{} {
+func (e *CoverageEngine) GetStats() map[string]any {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	return map[string]interface{}{
+	return map[string]any{
 		"mode":          string(e.mode),
 		"isolation":     e.isolation,
 		"timeout":       e.timeout.String(),
