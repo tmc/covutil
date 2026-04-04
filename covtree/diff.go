@@ -15,31 +15,31 @@ type CoverageDiff struct {
 
 // PackageDiff holds diff information for a single package.
 type PackageDiff struct {
-	ImportPath       string
-	BaselineRate     float64
-	CurrentRate      float64
-	Delta            float64
-	AddedLineCount   int
-	RemovedLineCount int
-	Functions        []*FunctionDiff
+	ImportPath       string         `json:"ImportPath"`
+	BaselineRate     float64        `json:"BaselineRate"`
+	CurrentRate      float64        `json:"CurrentRate"`
+	Delta            float64        `json:"Delta"`
+	AddedLineCount   int            `json:"AddedLineCount"`
+	RemovedLineCount int            `json:"RemovedLineCount"`
+	Functions        []*FunctionDiff `json:"Functions"`
 }
 
 // FunctionDiff holds diff information for a single function.
 type FunctionDiff struct {
-	Name         string
-	BaselineRate float64
-	CurrentRate  float64
-	Delta        float64
+	Name         string  `json:"Name"`
+	BaselineRate float64 `json:"BaselineRate"`
+	CurrentRate  float64 `json:"CurrentRate"`
+	Delta        float64 `json:"Delta"`
 }
 
 // DiffSummary holds aggregate diff statistics.
 type DiffSummary struct {
-	BaselineCoverage  float64
-	CurrentCoverage   float64
-	Delta             float64
-	PackagesImproved  int
-	PackagesRegressed int
-	PackagesUnchanged int
+	BaselineCoverage  float64 `json:"BaselineCoverage"`
+	CurrentCoverage   float64 `json:"CurrentCoverage"`
+	Delta             float64 `json:"Delta"`
+	PackagesImproved  int     `json:"PackagesImproved"`
+	PackagesRegressed int     `json:"PackagesRegressed"`
+	PackagesUnchanged int     `json:"PackagesUnchanged"`
 }
 
 // Diff computes a CoverageDiff between ct (current) and baseline.

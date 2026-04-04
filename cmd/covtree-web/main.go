@@ -296,6 +296,21 @@ func (s *WebServer) handleAPIDiff(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(pd)
 		return
 	}
+
+	// ?detail=full returns summary + all package diffs in one response.
+	if r.URL.Query().Get("detail") == "full" {
+		type fullDiff struct {
+			Summary  covtree.DiffSummary    `json:"summary"`
+			Packages []*covtree.PackageDiff `json:"packages"`
+		}
+		fd := fullDiff{Summary: state.Diff.Summary}
+		for _, pd := range state.Diff.Packages {
+			fd.Packages = append(fd.Packages, pd)
+		}
+		json.NewEncoder(w).Encode(fd)
+		return
+	}
+
 	json.NewEncoder(w).Encode(state.Diff.Summary)
 }
 

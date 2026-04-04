@@ -206,7 +206,14 @@ const indexTemplate = `<!DOCTYPE html>
 
 		<div id="diff-view" class="tab-content" style="display:none">
 			<div id="diff-summary-bar"></div>
-			<div class="section-header">package diffs</div>
+			<div class="section-header" style="display:flex;justify-content:space-between;align-items:center;">
+				<span>package diffs</span>
+				<span style="font-size:12px;">
+					sort:
+					<button class="tab-btn" id="sort-delta" style="padding:4px 8px;font-size:12px;" onclick="setDiffSort('delta')">|delta|</button>
+					<button class="tab-btn" id="sort-name" style="padding:4px 8px;font-size:12px;" onclick="setDiffSort('name')">name</button>
+				</span>
+			</div>
 			<div id="diff-packages-list"></div>
 		</div>
 
@@ -289,8 +296,11 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 
 		// Diff
+		var diffData = null;
+		var diffSort = 'delta';
+
 		function loadDiff() {
-			fetch('/api/diff')
+			fetch('/api/diff?detail=full')
 				.then(function(r) {
 					if (r.status === 404) {
 						document.getElementById('diff-summary-bar').innerHTML =
@@ -299,8 +309,10 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 					return r.json();
 				})
-				.then(function(s) {
-					if (!s) return;
+				.then(function(data) {
+					if (!data) return;
+					diffData = data;
+					var s = data.summary;
 					document.getElementById('diff-summary-bar').innerHTML =
 						'<div class="diff-summary">' +
 						'<div class="diff-stat"><div class="label">baseline</div><div class="value">' + pct(s.BaselineCoverage) + '</div></div>' +
@@ -309,50 +321,55 @@ const indexTemplate = `<!DOCTYPE html>
 						'<div class="diff-stat"><div class="label">improved/regressed/unchanged</div><div class="value">' +
 						s.PackagesImproved + '/' + s.PackagesRegressed + '/' + s.PackagesUnchanged + '</div></div>' +
 						'</div>';
-					loadDiffPackages();
+					renderDiffPackages();
 				});
 		}
 
-		function loadDiffPackages() {
-			fetch('/api/packages')
-				.then(function(r) { return r.json(); })
-				.then(function(pkgs) {
-					return Promise.all(pkgs.map(function(p) {
-						return fetch('/api/diff?package=' + encodeURIComponent(p.ImportPath))
-							.then(function(r) { return r.ok ? r.json() : null; });
-					}));
-				})
-				.then(function(diffs) {
-					var list = diffs.filter(function(d) { return d !== null; });
-					list.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
-					var c = document.getElementById('diff-packages-list');
-					if (list.length === 0) {
-						c.innerHTML = '<div class="empty-msg">no diffs</div>';
-						return;
-					}
-					var html = '';
-					list.forEach(function(pd) {
-						var id = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
-						html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
-							'<span class="pkg-name">' + pd.ImportPath + '</span>' +
-							'<span class="pkg-cov"><span class="' + deltaClass(pd.Delta) + '">' +
-							(pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
-							'<span class="cov-none">' + pct(pd.BaselineRate) + ' &rarr; ' + pct(pd.CurrentRate) + '</span>' +
-							'</span></div>' +
-							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
-						if (pd.Functions && pd.Functions.length > 0) {
-							pd.Functions.forEach(function(fn) {
-								html += '<div class="fn-row">' +
-									'<span class="fn-name">' + fn.Name + '</span>' +
-									'<span class="fn-cov ' + deltaClass(fn.Delta) + '">' +
-									(fn.Delta > 0 ? '+' : '') + pct(fn.Delta) +
-									'</span></div>';
-							});
-						}
-						html += '</div>';
+		function setDiffSort(mode) {
+			diffSort = mode;
+			document.getElementById('sort-delta').classList.toggle('active', mode === 'delta');
+			document.getElementById('sort-name').classList.toggle('active', mode === 'name');
+			if (diffData) renderDiffPackages();
+		}
+
+		function renderDiffPackages() {
+			var list = (diffData.packages || []).slice();
+			if (diffSort === 'name') {
+				list.sort(function(a, b) { return a.ImportPath < b.ImportPath ? -1 : 1; });
+			} else {
+				list.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
+			}
+			var c = document.getElementById('diff-packages-list');
+			if (list.length === 0) {
+				c.innerHTML = '<div class="empty-msg">no diffs</div>';
+				return;
+			}
+			var html = '';
+			list.forEach(function(pd) {
+				var id = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+				html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
+					'<span class="pkg-name">' + pd.ImportPath + '</span>' +
+					'<span class="pkg-cov"><span class="' + deltaClass(pd.Delta) + '">' +
+					(pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
+					'<span class="cov-none">' + pct(pd.BaselineRate) + ' &rarr; ' + pct(pd.CurrentRate) + '</span>' +
+					'</span></div>' +
+					'<div class="fn-list" id="fns-' + id + '" style="display:none">';
+				if (pd.Functions && pd.Functions.length > 0) {
+					pd.Functions.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
+					pd.Functions.forEach(function(fn) {
+						html += '<div class="fn-row">' +
+							'<span class="fn-name">' + fn.Name + '</span>' +
+							'<span class="fn-cov">' +
+							'<span class="' + deltaClass(fn.Delta) + '">' + (fn.Delta > 0 ? '+' : '') + pct(fn.Delta) + '</span>' +
+							' <span class="cov-none">' + pct(fn.BaselineRate) + ' &rarr; ' + pct(fn.CurrentRate) + '</span>' +
+							'</span></div>';
 					});
-					c.innerHTML = html;
-				});
+				} else {
+					html += '<div class="fn-row"><span class="fn-name cov-none">no functions</span></div>';
+				}
+				html += '</div>';
+			});
+			c.innerHTML = html;
 		}
 
 		// Scripts
@@ -413,7 +430,7 @@ const indexTemplate = `<!DOCTYPE html>
 		var origSwitch = switchTab;
 		switchTab = function(name) {
 			origSwitch(name);
-			if (name === 'diff' && !diffLoaded) { diffLoaded = true; loadDiff(); }
+			if (name === 'diff' && !diffLoaded) { diffLoaded = true; setDiffSort('delta'); loadDiff(); }
 			if (name === 'scripts' && !scriptsLoaded) { scriptsLoaded = true; loadScriptsList(); }
 		};
 
