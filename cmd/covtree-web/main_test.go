@@ -21,10 +21,10 @@ func TestWebServerRoutes(t *testing.T) {
 	tree := covtree.NewCoverageTree()
 
 	server := &WebServer{
-		Tree:     tree,
 		Title:    "Test Coverage Report",
 		HTTPAddr: ":8080",
 	}
+	server.state.Store(&ServerState{Tree: tree})
 
 	mux := http.NewServeMux()
 	server.SetupRoutes(mux)
@@ -68,10 +68,10 @@ func TestAPIEndpoints(t *testing.T) {
 	tree := covtree.NewCoverageTree()
 
 	server := &WebServer{
-		Tree:     tree,
 		Title:    "Test Coverage Report",
 		HTTPAddr: ":8080",
 	}
+	server.state.Store(&ServerState{Tree: tree})
 
 	t.Run("API Summary", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/summary", nil)
@@ -129,10 +129,10 @@ func TestIndexTemplate(t *testing.T) {
 	tree := covtree.NewCoverageTree()
 
 	server := &WebServer{
-		Tree:     tree,
 		Title:    "Test Coverage Report",
 		HTTPAddr: ":8080",
 	}
+	server.state.Store(&ServerState{Tree: tree})
 
 	req := httptest.NewRequest("GET", "/", nil)
 	w := httptest.NewRecorder()
@@ -204,10 +204,10 @@ func TestCovtreeWebWithSprig(t *testing.T) {
 
 	// If loading succeeded, test the web server
 	server := &WebServer{
-		Tree:     tree,
 		Title:    "Sprig Coverage Test",
 		HTTPAddr: ":8080",
 	}
+	server.state.Store(&ServerState{Tree: tree})
 
 	// Test that server can handle requests
 	req := httptest.NewRequest("GET", "/api/summary", nil)
@@ -224,10 +224,10 @@ func TestWebServerEdgeCases(t *testing.T) {
 	tree := covtree.NewCoverageTree()
 
 	server := &WebServer{
-		Tree:     tree,
 		Title:    "Edge Case Test",
 		HTTPAddr: ":8080",
 	}
+	server.state.Store(&ServerState{Tree: tree})
 
 	tests := []struct {
 		name           string

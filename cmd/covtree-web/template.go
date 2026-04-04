@@ -357,6 +357,37 @@ const indexTemplate = `<!DOCTYPE html>
 			transition: width 0.3s ease;
 		}
 		
+		.tab-bar {
+			display: flex;
+			background: #2d3748;
+			padding: 0 30px;
+			gap: 2px;
+		}
+
+		.tab-btn {
+			padding: 12px 24px;
+			background: transparent;
+			color: #a0aec0;
+			border: none;
+			cursor: pointer;
+			font-size: 14px;
+			font-weight: 600;
+			border-bottom: 3px solid transparent;
+			transition: color 0.2s ease, border-color 0.2s ease;
+		}
+
+		.tab-btn:hover {
+			color: #e2e8f0;
+		}
+
+		.tab-btn.active {
+			color: white;
+			border-bottom-color: #667eea;
+		}
+
+		.tab-content {
+		}
+
 		@media (max-width: 768px) {
 			.container {
 				padding: 10px;
@@ -392,7 +423,15 @@ const indexTemplate = `<!DOCTYPE html>
 					<div class="subtitle">Interactive Coverage Explorer</div>
 				</div>
 			</div>
-			
+
+			<div class="tab-bar">
+				<button class="tab-btn active" data-tab="coverage" onclick="switchTab('coverage')">Coverage</button>
+				<button class="tab-btn" data-tab="diff" onclick="switchTab('diff')">Diff</button>
+				<button class="tab-btn" data-tab="scripts" onclick="switchTab('scripts')">Scripts</button>
+			</div>
+
+			<div id="coverage-view" class="tab-content">
+
 			<div class="summary">
 				<h2>Coverage Summary</h2>
 				<div class="stats">
@@ -455,8 +494,51 @@ const indexTemplate = `<!DOCTYPE html>
 					<div class="loading">Loading packages...</div>
 				</div>
 			</div>
+
+			</div><!-- end #coverage-view -->
+
+			<div id="diff-view" class="tab-content" style="display:none">
+				<div class="summary" id="diff-summary">
+					<h2>Coverage Diff</h2>
+					<div id="diff-summary-bar" style="padding:20px 0;">
+						<div class="loading">Loading diff data...</div>
+					</div>
+				</div>
+				<div class="packages" id="diff-packages">
+					<h3>Package Diffs</h3>
+					<div id="diff-packages-list"></div>
+				</div>
+			</div>
+
+			<div id="scripts-view" class="tab-content" style="display:none">
+				<div class="summary">
+					<h2>Script Attribution</h2>
+					<p style="color:#718096;">Scripttest files and the packages they cover.</p>
+				</div>
+				<div class="packages">
+					<h3>Scripts</h3>
+					<div id="scripts-list">
+						<div class="loading">Loading scripts...</div>
+					</div>
+				</div>
+				<div id="script-detail" style="display:none; padding:25px;">
+					<h3 id="script-detail-name" style="margin-top:0;"></h3>
+					<div id="script-detail-packages" style="margin-bottom:15px;"></div>
+					<pre id="script-detail-lines" style="background:#f7fafc; padding:15px; border-radius:8px; overflow-x:auto; font-size:0.9em; line-height:1.8;"></pre>
+				</div>
+			</div>
+
 		</div>
 	</div>
+
+	<script>
+		function switchTab(name) {
+			document.querySelectorAll('.tab-content').forEach(function(el) { el.style.display = 'none'; });
+			document.querySelectorAll('.tab-btn').forEach(function(el) { el.classList.remove('active'); });
+			document.getElementById(name + '-view').style.display = '';
+			document.querySelector('[data-tab="' + name + '"]').classList.add('active');
+		}
+	</script>
 
 	<script>
 		function loadPackages() {
@@ -548,6 +630,178 @@ const indexTemplate = `<!DOCTYPE html>
 		document.addEventListener('DOMContentLoaded', function() {
 			loadPackages();
 		});
+
+		function loadDiff() {
+			fetch('/api/diff')
+				.then(function(resp) {
+					if (resp.status === 404) {
+						document.getElementById('diff-summary-bar').innerHTML =
+							'<div style="color:#718096;">No baseline configured. Start the server with <code>-baseline</code> to enable diff view.</div>';
+						document.getElementById('diff-packages-list').innerHTML = '';
+						return null;
+					}
+					return resp.json();
+				})
+				.then(function(summary) {
+					if (!summary) return;
+					var arrow = summary.Delta > 0 ? '&#9650;' : summary.Delta < 0 ? '&#9660;' : '&#9654;';
+					var color = summary.Delta > 0 ? '#38a169' : summary.Delta < 0 ? '#e53e3e' : '#718096';
+					document.getElementById('diff-summary-bar').innerHTML =
+						'<div class="stats">' +
+						'<div class="stat"><div class="stat-label">Baseline</div><div class="stat-value">' + (summary.BaselineCoverage * 100).toFixed(1) + '%</div></div>' +
+						'<div class="stat"><div class="stat-label">Current</div><div class="stat-value">' + (summary.CurrentCoverage * 100).toFixed(1) + '%</div></div>' +
+						'<div class="stat"><div class="stat-label">Delta</div><div class="stat-value" style="color:' + color + '">' + arrow + ' ' + (summary.Delta > 0 ? '+' : '') + (summary.Delta * 100).toFixed(1) + '%</div></div>' +
+						'<div class="stat"><div class="stat-label">Improved / Regressed / Unchanged</div><div class="stat-value">' + summary.PackagesImproved + ' / ' + summary.PackagesRegressed + ' / ' + summary.PackagesUnchanged + '</div></div>' +
+						'</div>';
+					loadDiffPackages();
+				})
+				.catch(function(err) {
+					document.getElementById('diff-summary-bar').innerHTML =
+						'<div style="color:#e53e3e;">Error loading diff: ' + err + '</div>';
+				});
+		}
+
+		function loadDiffPackages() {
+			// Fetch all packages via individual queries: first get summary to know packages exist,
+			// then fetch package list from /api/packages and diff each.
+			fetch('/api/packages')
+				.then(function(r) { return r.json(); })
+				.then(function(pkgs) {
+					var paths = pkgs.map(function(p) { return p.ImportPath; });
+					// Also collect baseline-only packages from diff summary
+					return Promise.all(paths.map(function(path) {
+						return fetch('/api/diff?package=' + encodeURIComponent(path))
+							.then(function(r) { return r.ok ? r.json() : null; });
+					}));
+				})
+				.then(function(diffs) {
+					var list = diffs.filter(function(d) { return d !== null; });
+					list.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
+					var container = document.getElementById('diff-packages-list');
+					if (list.length === 0) {
+						container.innerHTML = '<div class="loading">No package diffs available.</div>';
+						return;
+					}
+					var html = '';
+					list.forEach(function(pd) {
+						var color = pd.Delta > 0 ? '#38a169' : pd.Delta < 0 ? '#e53e3e' : '#718096';
+						var arrow = pd.Delta > 0 ? '&#9650;' : pd.Delta < 0 ? '&#9660;' : '';
+						var pkgId = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+						html += '<div class="package">' +
+							'<div class="package-header" onclick="togglePackage(\'' + pkgId + '\')">' +
+							'<span class="package-name">' + pd.ImportPath + '</span>' +
+							'<div style="display:flex;align-items:center;gap:15px;">' +
+							'<span style="color:' + color + ';font-weight:600;">' + arrow + ' ' + (pd.Delta > 0 ? '+' : '') + (pd.Delta * 100).toFixed(1) + '%</span>' +
+							'<span style="color:#718096;font-size:0.85em;">' + (pd.BaselineRate * 100).toFixed(1) + '% &rarr; ' + (pd.CurrentRate * 100).toFixed(1) + '%</span>' +
+							'<span class="expand-icon" id="icon-' + pkgId + '">&#9654;</span>' +
+							'</div></div>' +
+							'<div class="package-content" id="content-' + pkgId + '">';
+						if (pd.Functions && pd.Functions.length > 0) {
+							pd.Functions.forEach(function(fn) {
+								var fc = fn.Delta > 0 ? '#38a169' : fn.Delta < 0 ? '#e53e3e' : '#718096';
+								var fa = fn.Delta > 0 ? '&#9650;' : fn.Delta < 0 ? '&#9660;' : '';
+								html += '<div class="function">' +
+									'<span class="function-name">' + fn.Name + '</span>' +
+									'<span style="color:' + fc + ';font-weight:600;padding:4px 8px;border-radius:4px;font-size:0.85em;">' +
+									fa + ' ' + (fn.Delta > 0 ? '+' : '') + (fn.Delta * 100).toFixed(1) + '% (' + (fn.BaselineRate * 100).toFixed(1) + '% &rarr; ' + (fn.CurrentRate * 100).toFixed(1) + '%)</span>' +
+									'</div>';
+							});
+						} else {
+							html += '<div class="function">No function diffs</div>';
+						}
+						html += '</div></div>';
+					});
+					container.innerHTML = html;
+				});
+		}
+
+		// Lazy-load tab data on first switch.
+		var diffLoaded = false;
+		var scriptsLoaded = false;
+		var origSwitchTab = switchTab;
+		switchTab = function(name) {
+			origSwitchTab(name);
+			if (name === 'diff' && !diffLoaded) {
+				diffLoaded = true;
+				loadDiff();
+			}
+			if (name === 'scripts' && !scriptsLoaded) {
+				scriptsLoaded = true;
+				loadScriptsList();
+			}
+		};
+
+		function loadScriptsList() {
+			fetch('/api/scripts')
+				.then(function(r) { return r.json(); })
+				.then(function(list) {
+					var container = document.getElementById('scripts-list');
+					if (!list || list.length === 0) {
+						container.innerHTML = '<div class="loading">No scripts loaded. Start the server with <code>-scripts</code> to enable script attribution.</div>';
+						return;
+					}
+					list.sort(function(a, b) { return a.name < b.name ? -1 : 1; });
+					var html = '';
+					list.forEach(function(s) {
+						var sid = 'script_' + s.name.replace(/[^a-zA-Z0-9]/g, '_');
+						html += '<div class="package">' +
+							'<div class="package-header" onclick="loadScriptDetail(\'' + s.name + '\')">' +
+							'<span class="package-name">' + s.name + '</span>' +
+							'<div style="display:flex;align-items:center;gap:15px;">' +
+							'<span style="color:#718096;font-size:0.85em;">' + s.line_count + ' lines</span>' +
+							(s.package_count > 0 ? '<span class="package-coverage coverage-high">' + s.package_count + ' pkg' + (s.package_count !== 1 ? 's' : '') + '</span>' : '') +
+							'</div></div></div>';
+					});
+					container.innerHTML = html;
+				})
+				.catch(function(err) {
+					document.getElementById('scripts-list').innerHTML =
+						'<div class="loading">Error loading scripts: ' + err + '</div>';
+				});
+		}
+
+		function loadScriptDetail(name) {
+			fetch('/api/scripts?name=' + encodeURIComponent(name))
+				.then(function(r) { return r.json(); })
+				.then(function(info) {
+					document.getElementById('script-detail-name').textContent = info.name;
+
+					// Render package links
+					var pkgHtml = '';
+					if (info.packages && info.packages.length > 0) {
+						pkgHtml = '<strong>Covered packages:</strong> ';
+						info.packages.forEach(function(p, i) {
+							if (i > 0) pkgHtml += ', ';
+							pkgHtml += '<a href="#" style="color:#667eea;" onclick="switchTab(\'coverage\');document.getElementById(\'filter\').value=\'' +
+								p.replace(/'/g, "\\'") + '\';loadPackages();return false;">' + p + '</a>';
+						});
+					} else {
+						pkgHtml = '<span style="color:#718096;">No package coverage correlation found.</span>';
+					}
+					document.getElementById('script-detail-packages').innerHTML = pkgHtml;
+
+					// Render lines with color coding
+					var pre = document.getElementById('script-detail-lines');
+					var html = '';
+					info.lines.forEach(function(ln) {
+						var color = '#2d3748';
+						if (ln.kind === 'comment') color = '#718096';
+						else if (ln.kind === 'file-header') color = '#667eea';
+						else if (ln.kind === 'blank') color = '#2d3748';
+						else if (ln.kind === 'condition') color = '#dd6b20';
+						else if (ln.executed) color = '#38a169';
+						var num = String(ln.number).padStart(4, ' ');
+						var escaped = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+						html += '<span style="color:#a0aec0;">' + num + '</span>  <span style="color:' + color + ';">' + escaped + '</span>\n';
+					});
+					pre.innerHTML = html;
+					document.getElementById('script-detail').style.display = '';
+				})
+				.catch(function(err) {
+					document.getElementById('script-detail').style.display = 'none';
+					alert('Error loading script: ' + err);
+				});
+		}
 
 		// Add keyboard shortcuts
 		document.addEventListener('keydown', function(e) {

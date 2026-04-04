@@ -33,6 +33,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tmc/covutil/covtree"
@@ -40,6 +41,8 @@ import (
 
 var (
 	inputDir    = flag.String("i", "", "input directory to scan recursively for coverage data")
+	baselineDir = flag.String("baseline", "", "baseline coverage directory for diff view")
+	scriptsGlob = flag.String("scripts", "", "glob pattern for scripttest txtar files")
 	httpAddr    = flag.String("http", ":8080", "HTTP server address")
 	title       = flag.String("title", "Coverage Report", "custom title for the web interface")
 	openBrowser = flag.Bool("open", false, "open browser automatically after starting server")
@@ -71,12 +74,44 @@ func main() {
 		log.Fatalf("failed to load coverage data from %s: %v", *inputDir, err)
 	}
 
+	// Load baseline if specified
+	var baselineTree *covtree.CoverageTree
+	var diff *covtree.CoverageDiff
+	if *baselineDir != "" {
+		if _, err := os.Stat(*baselineDir); os.IsNotExist(err) {
+			log.Fatalf("baseline directory does not exist: %s", *baselineDir)
+		}
+		baselineTree = covtree.NewCoverageTree()
+		log.Printf("loading baseline coverage data from %s...", *baselineDir)
+		if err := baselineTree.LoadFromNestedRepository(*baselineDir); err != nil {
+			log.Fatalf("failed to load baseline coverage data: %v", err)
+		}
+		diff = tree.Diff(baselineTree)
+		log.Printf("computed diff: %+.1f%% overall delta", diff.Summary.Delta*100)
+	}
+
+	// Load scripts if specified
+	var scriptMap map[string]*ScriptInfo
+	if *scriptsGlob != "" {
+		var err error
+		scriptMap, err = loadScripts(*scriptsGlob, tree)
+		if err != nil {
+			log.Fatalf("failed to load scripts: %v", err)
+		}
+		log.Printf("loaded %d scripts", len(scriptMap))
+	}
+
 	// Create web server
 	server := &WebServer{
-		Tree:     tree,
 		Title:    *title,
 		HTTPAddr: *httpAddr,
 	}
+	server.state.Store(&ServerState{
+		Tree:     tree,
+		Baseline: baselineTree,
+		Scripts:  scriptMap,
+		Diff:     diff,
+	})
 
 	// Set up file watching if requested
 	var watchedServer *WatchedWebServer
@@ -103,7 +138,7 @@ func main() {
 		Handler: mux,
 	}
 
-	log.Printf("loaded %d packages from %s", len(tree.Packages), *inputDir)
+	log.Printf("loaded %d packages from %s", len(server.State().Tree.Packages), *inputDir)
 	if *watch {
 		log.Printf("serving coverage web interface at http://localhost%s (with auto-reload)", *httpAddr)
 	} else {
@@ -132,24 +167,38 @@ Usage:
 
 The flags are:
 
-	-i directory    input directory to scan recursively for coverage data
-	-http address   HTTP server address (default :8080)
-	-title string   custom title for the web interface
-	-open           open browser automatically after starting server
-	-watch          watch directory for changes and reload automatically
+	-i directory       input directory to scan recursively for coverage data
+	-baseline directory baseline coverage directory for diff view
+	-http address      HTTP server address (default :8080)
+	-title string      custom title for the web interface
+	-scripts glob      glob pattern for scripttest txtar files
+	-open              open browser automatically after starting server
+	-watch             watch directory for changes and reload automatically
 
 Example:
 
-	covtree-web -i=./coverage -http=:9000 -title="My Project Coverage" -open -watch
+	covtree-web -i=./coverage -baseline=./baseline -http=:9000 -title="My Project Coverage" -open -watch
 `)
+}
+
+// ServerState holds all immutable state for a single snapshot of coverage data.
+// It is replaced atomically when coverage data is reloaded.
+type ServerState struct {
+	Tree     *covtree.CoverageTree
+	Baseline *covtree.CoverageTree // nil when no -baseline flag
+	Scripts  map[string]*ScriptInfo // nil when no -scripts flag
+	Diff     *covtree.CoverageDiff
 }
 
 // WebServer handles HTTP requests for coverage data visualization
 type WebServer struct {
-	Tree     *covtree.CoverageTree
+	state    atomic.Pointer[ServerState]
 	Title    string
 	HTTPAddr string
 }
+
+// State returns the current server state snapshot.
+func (s *WebServer) State() *ServerState { return s.state.Load() }
 
 // SetupRoutes configures HTTP routes for the web server
 func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
@@ -157,6 +206,8 @@ func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/summary", s.handleAPISummary)
 	mux.HandleFunc("/api/packages", s.handleAPIPackages)
 	mux.HandleFunc("/api/package/", s.handleAPIPackage)
+	mux.HandleFunc("/api/diff", s.handleAPIDiff)
+	mux.HandleFunc("/api/scripts", s.handleAPIScripts)
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
 	mux.HandleFunc("/favicon.ico", s.handleFavicon)
 }
@@ -173,10 +224,10 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 	data := struct {
 		Title   string
-		Summary interface{}
+		Summary any
 	}{
 		Title:   s.Title,
-		Summary: s.Tree.Summary(),
+		Summary: s.State().Tree.Summary(),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -188,19 +239,19 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func (s *WebServer) handleAPISummary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.Tree.Summary())
+	json.NewEncoder(w).Encode(s.State().Tree.Summary())
 }
 
 func (s *WebServer) handleAPIPackages(w http.ResponseWriter, r *http.Request) {
 	filterObj := parseFilterFromQuery(r)
-	packages := s.Tree.FilterPackages(filterObj)
+	packages := s.State().Tree.FilterPackages(filterObj)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(packages)
 }
 
 func (s *WebServer) handleAPIPackage(w http.ResponseWriter, r *http.Request) {
 	packagePath := strings.TrimPrefix(r.URL.Path, "/api/package/")
-	pkg := s.Tree.GetPackage(packagePath)
+	pkg := s.State().Tree.GetPackage(packagePath)
 	if pkg == nil {
 		http.NotFound(w, r)
 		return
@@ -211,12 +262,78 @@ func (s *WebServer) handleAPIPackage(w http.ResponseWriter, r *http.Request) {
 
 func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	json.NewEncoder(w).Encode(map[string]any{
 		"status":         "ok",
-		"total_packages": len(s.Tree.Packages),
+		"total_packages": len(s.State().Tree.Packages),
 		"title":          s.Title,
 		"timestamp":      time.Now().Unix(),
 	})
+}
+
+func (s *WebServer) handleAPIDiff(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	state := s.State()
+	if state.Diff == nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": "no baseline configured; use -baseline flag",
+		})
+		return
+	}
+
+	pkg := r.URL.Query().Get("package")
+	if pkg != "" {
+		pd, ok := state.Diff.Packages[pkg]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{
+				"error": "package not found in diff",
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(pd)
+		return
+	}
+	json.NewEncoder(w).Encode(state.Diff.Summary)
+}
+
+func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	state := s.State()
+	if state.Scripts == nil {
+		json.NewEncoder(w).Encode([]struct{}{})
+		return
+	}
+
+	name := r.URL.Query().Get("name")
+	if name != "" {
+		info, ok := state.Scripts[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{
+				"error": "script not found",
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(info)
+		return
+	}
+
+	// Return summary list of all scripts.
+	type scriptSummary struct {
+		Name         string `json:"name"`
+		LineCount    int    `json:"line_count"`
+		PackageCount int    `json:"package_count"`
+	}
+	var list []scriptSummary
+	for _, info := range state.Scripts {
+		list = append(list, scriptSummary{
+			Name:         info.Name,
+			LineCount:    len(info.Lines),
+			PackageCount: len(info.Packages),
+		})
+	}
+	json.NewEncoder(w).Encode(list)
 }
 
 func (s *WebServer) handleFavicon(w http.ResponseWriter, r *http.Request) {

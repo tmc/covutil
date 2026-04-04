@@ -124,8 +124,17 @@ func (ws *WatchedWebServer) reloadCoverageData() {
 		return
 	}
 
-	// Atomically replace the tree
-	ws.Tree = newTree
+	// Preserve baseline from old state and recompute diff.
+	oldState := ws.state.Load()
+	newState := &ServerState{
+		Tree:     newTree,
+		Baseline: oldState.Baseline,
+		Scripts:  oldState.Scripts,
+	}
+	if newState.Baseline != nil {
+		newState.Diff = newTree.Diff(newState.Baseline)
+	}
+	ws.state.Store(newState)
 	log.Printf("reloaded %d packages", len(newTree.Packages))
 }
 
