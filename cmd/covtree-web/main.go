@@ -10,14 +10,28 @@
 //
 // The flags are:
 //
-//	-i directory    input directory to scan recursively for coverage data
-//	-http address   HTTP server address (default :8080)
-//	-title string   custom title for the web interface
-//	-open           open browser automatically after starting server
+//	-i directory              input directory to scan recursively for coverage data
+//	-baseline directory       baseline coverage directory for diff view
+//	-scripts glob             glob pattern for scripttest txtar files
+//	-script-coverage directory directory with per-script coverage subdirs
+//	-http address             HTTP server address (default :8080)
+//	-title string             custom title for the web interface
+//	-open                     open browser automatically after starting server
+//	-watch                    watch directory for changes and reload automatically
 //
-// Example:
+// Basic usage:
 //
-//	covtree-web -i=./coverage -http=:9000 -title="My Project Coverage"
+//	covtree-web -i=./coverage -open
+//
+// With diff view comparing current coverage against a baseline:
+//
+//	covtree-web -i=./coverage -baseline=./baseline-cov
+//
+// Full example with script attribution and per-script coverage:
+//
+//	covtree-web -i=./coverage -baseline=./baseline-cov \
+//	    -scripts='./testdata/*.txtar' -script-coverage=./cov-per-script \
+//	    -http=:9000 -title="My Project Coverage" -open -watch
 package main
 
 import (
@@ -169,17 +183,22 @@ Usage:
 
 The flags are:
 
-	-i directory       input directory to scan recursively for coverage data
-	-baseline directory baseline coverage directory for diff view
-	-http address      HTTP server address (default :8080)
-	-title string      custom title for the web interface
-	-scripts glob      glob pattern for scripttest txtar files
-	-open              open browser automatically after starting server
-	-watch             watch directory for changes and reload automatically
+	-i directory              input directory to scan recursively for coverage data
+	-baseline directory       baseline coverage directory for diff view
+	-scripts glob             glob pattern for scripttest txtar files
+	-script-coverage directory directory with per-script coverage subdirs
+	-http address             HTTP server address (default :8080)
+	-title string             custom title for the web interface
+	-open                     open browser automatically after starting server
+	-watch                    watch directory for changes and reload automatically
 
-Example:
+Examples:
 
-	covtree-web -i=./coverage -baseline=./baseline -http=:9000 -title="My Project Coverage" -open -watch
+	covtree-web -i=./coverage -open
+	covtree-web -i=./coverage -baseline=./baseline-cov
+	covtree-web -i=./coverage -baseline=./baseline-cov \
+	    -scripts='./testdata/*.txtar' -script-coverage=./cov-per-script \
+	    -http=:9000 -title="My Project Coverage" -open -watch
 `)
 }
 

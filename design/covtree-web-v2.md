@@ -1,5 +1,9 @@
 # Design: covtree-web v2 — Differential Coverage & Script Attribution
 
+**Status: Shipped** (2026-04-04)
+
+All phases below are implemented and tested.
+
 ## Problem
 
 covtree-web displays Go package/function coverage trees from GOCOVERDIR pods.
@@ -11,13 +15,12 @@ It has no awareness of:
 These are needed for scripttest-driven development: write a test, see what it
 exercises, identify gaps, iterate.
 
-## Prerequisite: Fix Data Race
+## Prerequisite: Fix Data Race — Shipped
 
-`WatchedWebServer.reloadCoverageData` does `ws.Tree = newTree` without
-synchronization while API handlers read `s.Tree` concurrently. This must be
-fixed before adding more mutable state.
+`WatchedWebServer.reloadCoverageData` did `ws.Tree = newTree` without
+synchronization while API handlers read `s.Tree` concurrently.
 
-**Fix**: Use `atomic.Pointer[ServerState]` where `ServerState` holds the tree,
+**Fix**: `atomic.Pointer[ServerState]` where `ServerState` holds the tree,
 optional baseline, and scripts map. All readers load the pointer atomically;
 the watcher swaps it atomically.
 
@@ -30,13 +33,11 @@ type ServerState struct {
 }
 ```
 
-## Phase 1: Diff View
+## Phase 1: Diff View — Shipped
 
-### Data Model
+### Data Model (`covtree/diff.go`)
 
 ```go
-// covtree/diff.go
-
 type CoverageDiff struct {
     Baseline *CoverageTree
     Current  *CoverageTree
@@ -45,40 +46,33 @@ type CoverageDiff struct {
 }
 
 type PackageDiff struct {
-    ImportPath      string
-    BaselineRate    float64
-    CurrentRate     float64
-    Delta           float64
-    AddedLineCount  int   // lines covered now but not in baseline
-    RemovedLineCount int  // lines covered in baseline but not now
-    Functions       []*FunctionDiff
+    ImportPath       string          `json:"ImportPath"`
+    BaselineRate     float64         `json:"BaselineRate"`
+    CurrentRate      float64         `json:"CurrentRate"`
+    Delta            float64         `json:"Delta"`
+    AddedLineCount   int             `json:"AddedLineCount"`
+    RemovedLineCount int             `json:"RemovedLineCount"`
+    Functions        []*FunctionDiff `json:"Functions"`
 }
 
 type FunctionDiff struct {
-    Name         string
-    BaselineRate float64
-    CurrentRate  float64
-    Delta        float64
+    Name         string  `json:"Name"`
+    BaselineRate float64 `json:"BaselineRate"`
+    CurrentRate  float64 `json:"CurrentRate"`
+    Delta        float64 `json:"Delta"`
 }
 
 type DiffSummary struct {
-    BaselineCoverage  float64
-    CurrentCoverage   float64
-    Delta             float64
-    PackagesImproved  int
-    PackagesRegressed int
-    PackagesUnchanged int
+    BaselineCoverage  float64 `json:"BaselineCoverage"`
+    CurrentCoverage   float64 `json:"CurrentCoverage"`
+    Delta             float64 `json:"Delta"`
+    PackagesImproved  int     `json:"PackagesImproved"`
+    PackagesRegressed int     `json:"PackagesRegressed"`
+    PackagesUnchanged int     `json:"PackagesUnchanged"`
 }
 
-// Diff compares this tree against a baseline and returns the delta.
 func (ct *CoverageTree) Diff(baseline *CoverageTree) *CoverageDiff
 ```
-
-Key changes from the original proposal:
-- `PackageDiff` uses `AddedLineCount`/`RemovedLineCount` (ints), not `[]LineDiff`.
-  Line-level detail can be computed lazily per-package from `CoverableUnitNode` data.
-- `Diff` is a method on `CoverageTree`, not a standalone function.
-- No `LineDiff` or `CoverageBundle` types.
 
 ### CLI
 
@@ -86,97 +80,83 @@ Key changes from the original proposal:
 covtree-web -i ./coverage -baseline ./baseline-cov
 ```
 
-New flag: `-baseline dir` — baseline coverage directory for differential view.
-
 ### API
 
 ```
-GET /api/diff?package={path}   — diff summary, or per-package detail when filtered
+GET /api/diff                     — DiffSummary
+GET /api/diff?detail=full         — summary + all PackageDiffs in one response
+GET /api/diff?package={path}      — PackageDiff for one package
 ```
-
-Single endpoint with optional `package` query param. Returns `DiffSummary` by
-default, or `PackageDiff` when filtered. No separate summary/packages/package
-endpoints.
 
 ### UI
 
-Add a **Diff** tab next to the existing Coverage tab. Shows:
-- Summary bar with overall delta and trend arrow.
-- Package list sorted by delta (most improved/regressed first).
+Diff tab with:
+- Summary bar with overall delta.
+- Package list sorted by |delta| (toggle to sort by name).
 - Color coding: green = improved, red = regressed, gray = unchanged.
-- Expandable to function level.
-- No source code display — function-level coverage with file:line links that
-  open in `$EDITOR` via custom protocol handler (e.g., `vscode://file/...`).
+- Expandable to function level showing per-function delta and rates.
 
-## Phase 2: Script Attribution (Whole-Script)
-
-Each scripttest file produces one GOCOVERDIR. We attribute all coverage in that
-directory to the script as a whole. No per-line command mapping yet.
+## Phase 2: Script Attribution — Shipped
 
 ### Correlation
 
-Scripts are correlated with coverage via the `script_name` pod label, which
-`CoverageEngine.loadCoverageFromDir` already sets (derived from the isolated
-coverage directory name). The viewer matches script files with coverage pods
-via this label.
+Scripts correlated with coverage via `script_name` pod label set by
+`CoverageEngine.loadCoverageFromDir`. Alternatively, per-script coverage
+directories are loaded directly when `-script-coverage` is specified.
 
-Alternatively, `CoverageEngine` can write a JSON manifest mapping script names
-to coverage directories. The label approach is simpler and sufficient for now.
-
-### Data Model
+### Data Model (`cmd/covtree-web/scripts.go`)
 
 ```go
-// ScriptInfo represents a loaded scripttest file with its coverage linkage.
 type ScriptInfo struct {
-    Name     string            // e.g., "test_login.txtar"
-    Lines    []ScriptLine      // ordered by line number
-    CoverDir string            // GOCOVERDIR path for this script's run
-    Tree     *CoverageTree     // coverage loaded from CoverDir
-    PodIDs   []string          // Pod IDs produced by this script
+    Name     string       `json:"name"`
+    Lines    []ScriptLine `json:"lines"`
+    CoverDir string       `json:"cover_dir,omitempty"`
+    Packages []string     `json:"packages"`
 }
 
 type ScriptLine struct {
-    Number   int
-    Text     string
-    Kind     string  // "command", "comment", "condition", "file-header", "blank"
-    Executed bool
+    Number   int               `json:"number"`
+    Text     string            `json:"text"`
+    Kind     string            `json:"kind"`
+    Executed bool              `json:"executed"`
+    Coverage []PackageCoverage `json:"coverage,omitempty"` // per-command coverage
+}
+
+type PackageCoverage struct {
+    ImportPath   string  `json:"import_path"`
+    CoverageRate float64 `json:"coverage_rate"`
+    CoveredLines int     `json:"covered_lines"`
+    TotalLines   int     `json:"total_lines"`
 }
 ```
-
-No `GoPackages` field on `ScriptLine` — that's Phase 3 (per-command mapping).
-No `CoverageBundle` — the web server composes tree, baseline, and scripts
-directly via `ServerState`.
 
 ### CLI
 
 ```
-covtree-web -i ./coverage -scripts ./testdata/*.txtar
+covtree-web -i ./coverage -scripts ./testdata/*.txtar -script-coverage ./cov-per-script
 ```
-
-New flag: `-scripts glob` — glob pattern for scripttest files to load.
 
 ### API
 
 ```
-GET /api/scripts?name={name}   — list scripts, or detail for one script
+GET /api/scripts                  — list of scripts with summary stats
+GET /api/scripts?name={name}      — script detail with lines and per-command coverage
 ```
-
-Single endpoint. Without `name`, returns list of script names and summary stats.
-With `name`, returns the script's lines and the packages it covers.
 
 ### UI
 
-Add a **Scripts** tab. Shows:
-- Sidebar list of scripts (like packages in the Coverage tab today).
-- Each script expandable to show the packages it covers and their coverage rates.
-- No center pane, no three-pane layout. This is 80% of the value for 20% of
-  the work. Click a package to jump to it in the Coverage tab.
+Scripts tab with:
+- Sidebar list of scripts.
+- Script detail showing classified lines (comment, command, condition, etc.).
+- Per-command coverage badges on exec lines, expandable to show package detail.
+- Package links that jump to the Coverage tab.
 
-## Scope
+## Testing
 
-This document covers only Phase 1 and Phase 2. Forward-looking work (per-command
-mapping, three-pane UI, source display, keyboard navigation, lcov export) is
-tracked separately in `covtree-web-future.md`.
+- `covtree/diff_test.go` — unit tests for diff computation.
+- `cmd/covtree-web/scripts_test.go` — unit tests for line classification and script loading.
+- `cmd/covtree-web/integration_test.go` — httptest integration tests for all API endpoints.
+- `scripttest/commandhook_test.go` — unit tests for per-command exec wrapping.
 
 ## Dependencies
 

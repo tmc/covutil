@@ -3,24 +3,19 @@
 Forward-looking features beyond covtree-web v2. Each item should be scoped and
 designed independently when needed.
 
-## Per-Command Coverage Mapping
+## Per-Command Coverage Mapping — Shipped
 
-Map individual scripttest `exec` commands to the Go code they exercise.
-Requires a `CommandHook` system in `CoverageEngine.RunScript` that snapshots
-GOCOVERDIR before/after each command and computes deltas.
+**Status: Shipped** (2026-04-04). See `design/per-command-coverage.md` for the
+design sketch. Implementation uses Approach A (per-command GOCOVERDIR
+subdirectories via exec Cmd wrapper in `scripttest/commandhook.go`).
 
-Considerations:
-- `RunScript` currently holds `e.mu.Lock()` for the entire execution. Hooks
-  calling `LoadCoverageSet` inside that lock serialize coverage loading with
-  all engine operations. Consider per-script isolation (already available when
-  `e.isolation` is true) or a more granular lock.
-- Adds `GoPackages []PackageDelta` to `ScriptLine` — keep this type separate
-  from diff-related types even if fields overlap, since the semantics differ.
+Approach B (in-process `runtime/coverage` snapshots for long-running processes)
+is deferred until someone needs it.
 
 ## Three-Pane UI
 
 Left pane (script lines) + center pane (Go source/coverage) + right pane
-(summary stats). Depends on per-command mapping to be useful — without it,
+(summary stats). Depends on source code display to be useful — without it,
 clicking a script line has nothing to highlight in the center pane.
 
 ## Source Code Display

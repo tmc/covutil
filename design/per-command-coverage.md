@@ -1,5 +1,8 @@
 # Per-Command Coverage Snapshots — Design Sketch
 
+**Status: Phase 1 (Approach A) shipped** (2026-04-04). Phase 2 (web UI wiring)
+shipped same day. Phase 3 (Approach B, in-process snapshots) deferred.
+
 ## Problem
 
 Scripttest scripts run instrumented Go binaries via `exec` commands. We want to
