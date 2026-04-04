@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,11 +20,40 @@ type JavaScriptCoverageProvider interface {
 	CollectCoverageFromHTML(htmlContent string) ([]JavaScriptCoverageResult, error)
 }
 
+// SnapshotCoverageProvider extends JavaScriptCoverageProvider with support for
+// differential coverage snapshots. Providers that implement this interface can
+// collect coverage incrementally across multiple interactions with a page.
+//
+// Use type assertion to check if a provider supports snapshots:
+//
+//	if sp, ok := provider.(SnapshotCoverageProvider); ok {
+//	    sp.StartCoverage()
+//	    // ... interact with the page ...
+//	    results, _ := sp.TakeSnapshot("after-login")
+//	}
+type SnapshotCoverageProvider interface {
+	JavaScriptCoverageProvider
+
+	// StartCoverage begins coverage collection. Must be called before TakeSnapshot.
+	StartCoverage() error
+
+	// TakeSnapshot captures the current coverage state without stopping collection.
+	// The name identifies this snapshot for later delta computation.
+	TakeSnapshot(name string) ([]JavaScriptCoverageResult, error)
+
+	// StopCoverage stops collection and returns final cumulative coverage.
+	StopCoverage() ([]JavaScriptCoverageResult, error)
+
+	// ComputeDelta returns coverage that was added between two named snapshots.
+	ComputeDelta(before, after string) ([]JavaScriptCoverageResult, error)
+}
+
 // JavaScriptCoverageResult represents coverage data for a JavaScript file
 type JavaScriptCoverageResult struct {
 	URL        string
 	SourceFile string
 	Coverage   map[int]bool   // line number -> executed
+	LineCounts map[int]int64  // line number -> execution count (optional, higher fidelity)
 	Source     map[int]string // line number -> source code
 	Functions  []FunctionCoverage
 	Type       string // "javascript" or "css"
@@ -82,10 +112,11 @@ type RuleCoverage struct {
 // JavaScriptTracker provides coverage tracking for JavaScript files
 type JavaScriptTracker struct {
 	*BasicTracker
-	provider JavaScriptCoverageProvider
-	mu       sync.RWMutex
-	results  map[string]*JavaScriptCoverageResult
-	testName string
+	provider  JavaScriptCoverageProvider
+	mu        sync.RWMutex
+	results   map[string]*JavaScriptCoverageResult
+	snapshots map[string][]JavaScriptCoverageResult
+	testName  string
 }
 
 // NewJavaScriptTracker creates a new JavaScript coverage tracker
@@ -96,6 +127,7 @@ func NewJavaScriptTracker(options ...Option) *JavaScriptTracker {
 	tracker := &JavaScriptTracker{
 		BasicTracker: basicTracker,
 		results:      make(map[string]*JavaScriptCoverageResult),
+		snapshots:    make(map[string][]JavaScriptCoverageResult),
 		testName:     "javascript",
 	}
 
@@ -141,40 +173,14 @@ func (t *JavaScriptTracker) CollectFromURL(url string) error {
 		}
 	}
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
 	results, err := t.provider.CollectCoverage(url)
 	if err != nil {
 		return fmt.Errorf("failed to collect coverage from %s: %w", url, err)
 	}
 
-	// Store results and update tracker
-	for _, result := range results {
-		jsResult := &result
-		t.results[result.SourceFile] = jsResult
-
-		// Update the basic tracker with coverage data
-		coverage := &Coverage{
-			ArtifactName:  result.SourceFile,
-			TotalLines:    len(result.Source),
-			ExecutedLines: result.Coverage,
-			Commands:      make(map[int]string),
-			TestName:      t.testName,
-			Timestamp:     time.Now(),
-		}
-
-		// Populate commands with source lines
-		for lineNum, sourceCode := range result.Source {
-			if strings.TrimSpace(sourceCode) != "" {
-				coverage.Commands[lineNum] = sourceCode
-			}
-		}
-
-		key := fmt.Sprintf("%s:%s", t.testName, result.SourceFile)
-		t.coverages[key] = coverage
-	}
-
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.storeResults(results)
 	return nil
 }
 
@@ -184,41 +190,96 @@ func (t *JavaScriptTracker) CollectFromHTML(htmlContent string) error {
 		return errors.New("no JavaScript coverage provider available")
 	}
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
 	results, err := t.provider.CollectCoverageFromHTML(htmlContent)
 	if err != nil {
 		return fmt.Errorf("failed to collect coverage from HTML: %w", err)
 	}
 
-	// Store results and update tracker
-	for _, result := range results {
-		jsResult := &result
-		t.results[result.SourceFile] = jsResult
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.storeResults(results)
+	return nil
+}
 
-		// Update the basic tracker with coverage data
+// StartCoverage begins snapshot-based coverage collection. Returns an error
+// if the provider does not support snapshots.
+func (t *JavaScriptTracker) StartCoverage() error {
+	sp, ok := t.provider.(SnapshotCoverageProvider)
+	if !ok {
+		return errors.New("provider does not support snapshot-based coverage")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.snapshots = make(map[string][]JavaScriptCoverageResult)
+	return sp.StartCoverage()
+}
+
+// TakeSnapshot captures current coverage state with the given name.
+func (t *JavaScriptTracker) TakeSnapshot(name string) ([]JavaScriptCoverageResult, error) {
+	sp, ok := t.provider.(SnapshotCoverageProvider)
+	if !ok {
+		return nil, errors.New("provider does not support snapshot-based coverage")
+	}
+	results, err := sp.TakeSnapshot(name)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.snapshots[name] = results
+	t.storeResults(results)
+	return results, nil
+}
+
+// StopCoverage stops snapshot-based collection and returns final coverage.
+func (t *JavaScriptTracker) StopCoverage() ([]JavaScriptCoverageResult, error) {
+	sp, ok := t.provider.(SnapshotCoverageProvider)
+	if !ok {
+		return nil, errors.New("provider does not support snapshot-based coverage")
+	}
+	results, err := sp.StopCoverage()
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.storeResults(results)
+	return results, nil
+}
+
+// ComputeDelta returns coverage added between two named snapshots.
+func (t *JavaScriptTracker) ComputeDelta(before, after string) ([]JavaScriptCoverageResult, error) {
+	sp, ok := t.provider.(SnapshotCoverageProvider)
+	if !ok {
+		return nil, errors.New("provider does not support snapshot-based coverage")
+	}
+	return sp.ComputeDelta(before, after)
+}
+
+// storeResults converts JavaScriptCoverageResults into the tracker's internal
+// Coverage format. Caller must hold t.mu.
+func (t *JavaScriptTracker) storeResults(results []JavaScriptCoverageResult) {
+	for _, result := range results {
+		jsResult := result
+		t.results[result.SourceFile] = &jsResult
+
 		coverage := &Coverage{
 			ArtifactName:  result.SourceFile,
 			TotalLines:    len(result.Source),
 			ExecutedLines: result.Coverage,
+			LineCounts:    result.LineCounts,
 			Commands:      make(map[int]string),
 			TestName:      t.testName,
 			Timestamp:     time.Now(),
 		}
-
-		// Populate commands with source lines
 		for lineNum, sourceCode := range result.Source {
 			if strings.TrimSpace(sourceCode) != "" {
 				coverage.Commands[lineNum] = sourceCode
 			}
 		}
-
 		key := fmt.Sprintf("%s:%s", t.testName, result.SourceFile)
 		t.coverages[key] = coverage
 	}
-
-	return nil
 }
 
 // GetJavaScriptResults returns the collected JavaScript coverage results
@@ -340,30 +401,55 @@ func GetCoveragePercentage(r *JavaScriptCoverageResult) float64 {
 	return float64(executed) / float64(executable) * 100.0
 }
 
-// ToCoverageProfile converts JavaScriptCoverageResult to coverage profile format
+// ToCoverageProfile converts JavaScriptCoverageResult to Go coverage profile format.
+// When FunctionCoverage data is available, it generates entries using real function
+// boundaries rather than per-line synthetic functions. This produces better lcov
+// output with proper FN/FNDA entries.
 func ToCoverageProfile(r *JavaScriptCoverageResult) string {
 	var lines []string
 
-	// Sort line numbers
+	// If we have function-level coverage, generate entries per function span.
+	if len(r.Functions) > 0 {
+		sort.Slice(r.Functions, func(i, j int) bool {
+			return r.Functions[i].StartLine < r.Functions[j].StartLine
+		})
+		for _, fn := range r.Functions {
+			count := int64(0)
+			if fn.Executed {
+				count = fn.Count
+				if count == 0 {
+					count = 1
+				}
+			}
+			// Format: filename:startLine.startCol,endLine.endCol numStmt count
+			numStmt := fn.EndLine - fn.StartLine + 1
+			if numStmt < 1 {
+				numStmt = 1
+			}
+			lines = append(lines, fmt.Sprintf("%s:%d.%d,%d.%d %d %d",
+				r.SourceFile, fn.StartLine, fn.StartCol, fn.EndLine, fn.EndCol, numStmt, count))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	// Fall back to per-line entries when no function data is available.
 	lineNums := make([]int, 0, len(r.Coverage))
 	for line := range r.Coverage {
 		lineNums = append(lineNums, line)
 	}
+	sort.Ints(lineNums)
 
-	// Simple sort implementation
-	for i := 0; i < len(lineNums); i++ {
-		for j := i + 1; j < len(lineNums); j++ {
-			if lineNums[i] > lineNums[j] {
-				lineNums[i], lineNums[j] = lineNums[j], lineNums[i]
-			}
-		}
-	}
-
-	// Generate coverage profile entries
 	for _, line := range lineNums {
-		if r.Coverage[line] {
-			// Format: filename:line.column,line.column count
-			lines = append(lines, fmt.Sprintf("%s:%d.1,%d.1000 1 1", r.SourceFile, line, line))
+		count := int64(0)
+		if r.LineCounts != nil {
+			if c, ok := r.LineCounts[line]; ok {
+				count = c
+			}
+		} else if r.Coverage[line] {
+			count = 1
+		}
+		if count > 0 {
+			lines = append(lines, fmt.Sprintf("%s:%d.1,%d.1000 1 %d", r.SourceFile, line, line, count))
 		}
 	}
 

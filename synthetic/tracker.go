@@ -34,8 +34,9 @@ type Tracker interface {
 type Coverage struct {
 	ArtifactName  string
 	TotalLines    int
-	ExecutedLines map[int]bool
-	Commands      map[int]string
+	ExecutedLines map[int]bool   // line → executed (for backward compat)
+	LineCounts    map[int]int64  // line → execution count (optional, takes precedence)
+	Commands      map[int]string // line → source text
 	TestName      string
 	Timestamp     time.Time
 }
@@ -163,9 +164,13 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 				FuncName: funcName,
 			}
 
-			// Set counter value (1 if executed, 0 if not)
+			// Use LineCounts if available, otherwise fall back to ExecutedLines.
 			counterValue := uint32(0)
-			if coverage.ExecutedLines[lineNum] {
+			if coverage.LineCounts != nil {
+				if count, ok := coverage.LineCounts[lineNum]; ok && count > 0 {
+					counterValue = uint32(count)
+				}
+			} else if coverage.ExecutedLines[lineNum] {
 				counterValue = 1
 			}
 			counters[key] = []uint32{counterValue}
@@ -330,9 +335,13 @@ func (t *BasicTracker) generateTextProfile() ([]byte, error) {
 
 	for _, coverage := range t.coverages {
 		for lineNum, command := range coverage.Commands {
-			executed := 0
-			if coverage.ExecutedLines[lineNum] {
-				executed = 1
+			count := 0
+			if coverage.LineCounts != nil {
+				if c, ok := coverage.LineCounts[lineNum]; ok {
+					count = int(c)
+				}
+			} else if coverage.ExecutedLines[lineNum] {
+				count = 1
 			}
 
 			// Create a synthetic file path
@@ -340,7 +349,7 @@ func (t *BasicTracker) generateTextProfile() ([]byte, error) {
 
 			// Format: file:startLine.startCol,endLine.endCol numStmt count
 			profile += fmt.Sprintf("%s:%d.1,%d.%d 1 %d\n",
-				filePath, lineNum, lineNum, len(command)+1, executed)
+				filePath, lineNum, lineNum, len(command)+1, count)
 		}
 	}
 
