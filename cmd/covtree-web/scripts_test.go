@@ -119,6 +119,60 @@ hello
 	}
 }
 
+func TestLoadPerCommandCoverageNoCoverDir(t *testing.T) {
+	info := &ScriptInfo{
+		Name: "test",
+		Lines: []ScriptLine{
+			{Number: 1, Text: "exec echo hello", Kind: "command"},
+		},
+		// CoverDir is empty — loadPerCommandCoverage should be a no-op.
+	}
+	loadPerCommandCoverage(info)
+	if info.Lines[0].Coverage != nil {
+		t.Error("expected no coverage when CoverDir is empty")
+	}
+}
+
+func TestLoadPerCommandCoverageNoCmdDirs(t *testing.T) {
+	dir := t.TempDir()
+	info := &ScriptInfo{
+		Name:     "test",
+		CoverDir: dir,
+		Lines: []ScriptLine{
+			{Number: 1, Text: "exec echo hello", Kind: "command"},
+		},
+	}
+	loadPerCommandCoverage(info)
+	if info.Lines[0].Coverage != nil {
+		t.Error("expected no coverage when no cmd-N dirs exist")
+	}
+}
+
+func TestLoadPerCommandCoverageEmptyCmdDir(t *testing.T) {
+	dir := t.TempDir()
+	// Create cmd-0/ with no coverage data inside.
+	os.MkdirAll(filepath.Join(dir, "cmd-0"), 0o755)
+
+	info := &ScriptInfo{
+		Name:     "test",
+		CoverDir: dir,
+		Lines: []ScriptLine{
+			{Number: 1, Text: "# comment", Kind: "comment"},
+			{Number: 2, Text: "exec echo hello", Kind: "command"},
+			{Number: 3, Text: "stdout hello", Kind: "command"},
+		},
+	}
+	loadPerCommandCoverage(info)
+	// cmd-0 has no valid coverage data, so exec line should remain empty.
+	if info.Lines[1].Coverage != nil {
+		t.Error("expected no coverage from empty cmd-0 dir")
+	}
+	// Non-exec command lines should never get coverage.
+	if info.Lines[2].Coverage != nil {
+		t.Error("non-exec line should not get coverage")
+	}
+}
+
 func TestLoadScriptsNoMatch(t *testing.T) {
 	dir := t.TempDir()
 	scripts, err := loadScripts(filepath.Join(dir, "*.txtar"), nil, "")

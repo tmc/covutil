@@ -338,6 +338,70 @@ func TestIntegrationScriptsWithData(t *testing.T) {
 	}
 }
 
+func TestIntegrationScriptsWithPerCommandCoverage(t *testing.T) {
+	tree := newTestTree()
+	scripts := map[string]*ScriptInfo{
+		"test_cmds": {
+			Name: "test_cmds",
+			Lines: []ScriptLine{
+				{Number: 1, Text: "# test with per-cmd coverage", Kind: "comment"},
+				{Number: 2, Text: "exec myapp init", Kind: "command", Coverage: []PackageCoverage{
+					{ImportPath: "example.com/foo", CoverageRate: 0.8, CoveredLines: 80, TotalLines: 100},
+				}},
+				{Number: 3, Text: "exec myapp run", Kind: "command", Coverage: []PackageCoverage{
+					{ImportPath: "example.com/foo", CoverageRate: 0.5, CoveredLines: 50, TotalLines: 100},
+					{ImportPath: "example.com/bar", CoverageRate: 0.3, CoveredLines: 15, TotalLines: 50},
+				}},
+				{Number: 4, Text: "stdout ok", Kind: "command"},
+			},
+			Packages: []string{"example.com/foo", "example.com/bar"},
+		},
+	}
+	ts := setupServer(t, &ServerState{Tree: tree, Scripts: scripts})
+	defer ts.Close()
+
+	var info struct {
+		Name  string `json:"name"`
+		Lines []struct {
+			Number   int `json:"number"`
+			Coverage []struct {
+				ImportPath   string  `json:"import_path"`
+				CoverageRate float64 `json:"coverage_rate"`
+				CoveredLines int     `json:"covered_lines"`
+				TotalLines   int     `json:"total_lines"`
+			} `json:"coverage"`
+		} `json:"lines"`
+	}
+	getJSON(t, ts.URL+"/api/scripts?name=test_cmds", &info)
+
+	if len(info.Lines) != 4 {
+		t.Fatalf("lines = %d, want 4", len(info.Lines))
+	}
+
+	// Line 1 (comment) — no coverage.
+	if len(info.Lines[0].Coverage) != 0 {
+		t.Error("comment line should have no coverage")
+	}
+
+	// Line 2 (exec myapp init) — 1 package.
+	if len(info.Lines[1].Coverage) != 1 {
+		t.Fatalf("line 2 coverage = %d, want 1", len(info.Lines[1].Coverage))
+	}
+	if info.Lines[1].Coverage[0].ImportPath != "example.com/foo" {
+		t.Errorf("line 2 coverage[0] = %q", info.Lines[1].Coverage[0].ImportPath)
+	}
+
+	// Line 3 (exec myapp run) — 2 packages.
+	if len(info.Lines[2].Coverage) != 2 {
+		t.Fatalf("line 3 coverage = %d, want 2", len(info.Lines[2].Coverage))
+	}
+
+	// Line 4 (stdout) — no coverage.
+	if len(info.Lines[3].Coverage) != 0 {
+		t.Error("stdout line should have no coverage")
+	}
+}
+
 func TestIntegrationHealth(t *testing.T) {
 	tree := newTestTree()
 	ts := setupServer(t, &ServerState{Tree: tree})

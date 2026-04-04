@@ -140,6 +140,17 @@ const indexTemplate = `<!DOCTYPE html>
 		.line-condition { color: rgb(104, 152, 134); }
 		.line-file-header { color: rgb(128, 200, 128); }
 		.line-blank { color: rgb(40, 40, 40); }
+		.line-file-content { color: rgb(160, 160, 160); }
+		.cov-badge {
+			background: rgb(40, 50, 60);
+			color: rgb(140, 180, 220);
+			padding: 0 5px;
+			border-radius: 3px;
+			font-size: 11px;
+			cursor: pointer;
+		}
+		.cov-badge:hover { background: rgb(50, 65, 80); }
+		.cmd-cov { font-size: 12px; }
 
 		/* Diff summary */
 		.diff-summary {
@@ -418,7 +429,18 @@ const indexTemplate = `<!DOCTYPE html>
 						var cls = 'line-' + ln.kind;
 						var num = String(ln.number).padStart(4, ' ');
 						var text = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-						html += '<span class="line-num">' + num + '</span>  <span class="' + cls + '">' + text + '</span>\n';
+						html += '<span class="line-num">' + num + '</span>  <span class="' + cls + '">' + text + '</span>';
+						if (ln.coverage && ln.coverage.length > 0) {
+							html += '  <span class="cov-badge" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'inline\':\'none\'">' + ln.coverage.length + ' pkg' + (ln.coverage.length > 1 ? 's' : '') + '</span>';
+							html += '<span class="cmd-cov" style="display:none">';
+							ln.coverage.forEach(function(c) {
+								var rate = (c.coverage_rate * 100).toFixed(1);
+								var cls2 = c.coverage_rate > 0.8 ? 'cov-high' : c.coverage_rate > 0.5 ? 'cov-medium' : 'cov-low';
+								html += '\n      <span class="' + cls2 + '">' + rate + '%</span> ' + c.import_path + ' (' + c.covered_lines + '/' + c.total_lines + ')';
+							});
+							html += '</span>';
+						}
+						html += '\n';
 					});
 					pre.innerHTML = html;
 					document.getElementById('script-detail').style.display = '';

@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/tmc/covutil/covtree"
@@ -21,10 +23,19 @@ type ScriptInfo struct {
 
 // ScriptLine holds a single line from a scripttest file with classification.
 type ScriptLine struct {
-	Number   int    `json:"number"`
-	Text     string `json:"text"`
-	Kind     string `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
-	Executed bool   `json:"executed"`
+	Number   int              `json:"number"`
+	Text     string           `json:"text"`
+	Kind     string           `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
+	Executed bool             `json:"executed"`
+	Coverage []PackageCoverage `json:"coverage,omitempty"` // per-command coverage for exec lines
+}
+
+// PackageCoverage summarizes coverage for one package from a single command.
+type PackageCoverage struct {
+	ImportPath   string  `json:"import_path"`
+	CoverageRate float64 `json:"coverage_rate"`
+	CoveredLines int     `json:"covered_lines"`
+	TotalLines   int     `json:"total_lines"`
 }
 
 var fileHeaderRe = regexp.MustCompile(`^-- .+ --$`)
@@ -118,9 +129,82 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 			info.Packages = correlatePackages(name, tree)
 		}
 
+		// Attach per-command coverage if cmd-N/ subdirectories exist.
+		loadPerCommandCoverage(info)
+
 		scripts[name] = info
 	}
 	return scripts, nil
+}
+
+// loadPerCommandCoverage scans scriptCovDir for cmd-N/ subdirectories
+// and attaches coverage data to the corresponding exec lines in the script.
+// Command indices are assigned in order of exec/condition lines.
+func loadPerCommandCoverage(info *ScriptInfo) {
+	if info.CoverDir == "" {
+		return
+	}
+
+	// Collect cmd-N directories sorted by index.
+	entries, err := os.ReadDir(info.CoverDir)
+	if err != nil {
+		return
+	}
+	type cmdDir struct {
+		index int
+		path  string
+	}
+	var dirs []cmdDir
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		var idx int
+		if _, err := fmt.Sscanf(e.Name(), "cmd-%d", &idx); err == nil {
+			dirs = append(dirs, cmdDir{idx, filepath.Join(info.CoverDir, e.Name())})
+		}
+	}
+	sort.Slice(dirs, func(i, j int) bool { return dirs[i].index < dirs[j].index })
+
+	if len(dirs) == 0 {
+		return
+	}
+
+	// Build index of exec lines (commands that run external binaries).
+	// The Nth exec line in the script corresponds to cmd-N/.
+	var execLineIndices []int
+	for i, line := range info.Lines {
+		if line.Kind == "command" && strings.HasPrefix(strings.TrimSpace(line.Text), "exec ") {
+			execLineIndices = append(execLineIndices, i)
+		}
+	}
+
+	// Correlate: cmd-N maps to the Nth exec line.
+	for _, d := range dirs {
+		if d.index >= len(execLineIndices) {
+			break
+		}
+		lineIdx := execLineIndices[d.index]
+
+		tree := covtree.NewCoverageTree()
+		if err := tree.LoadFromNestedRepository(d.path); err != nil {
+			continue
+		}
+
+		var coverage []PackageCoverage
+		for _, pkg := range tree.Packages {
+			coverage = append(coverage, PackageCoverage{
+				ImportPath:   pkg.ImportPath,
+				CoverageRate: pkg.CoverageRate,
+				CoveredLines: pkg.CoveredLines,
+				TotalLines:   pkg.TotalLines,
+			})
+		}
+		sort.Slice(coverage, func(i, j int) bool {
+			return coverage[i].ImportPath < coverage[j].ImportPath
+		})
+		info.Lines[lineIdx].Coverage = coverage
+	}
 }
 
 // correlatePackages returns package import paths from the coverage tree
