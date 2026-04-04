@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type CoverageEngine struct {
 	workDir      string
 	coverageDir  string
 	environment  map[string]string
+	binaries     map[string]string // name -> path to instrumented binary
 	mu           sync.RWMutex
 	coverageData []*covutil.Pod
 }
@@ -95,6 +97,33 @@ func WithEnvironment(env map[string]string) Option {
 	}
 }
 
+// WithInstrumentedBinaries adds pre-built coverage-instrumented binaries
+// to the engine. These binaries will be available on PATH during script execution.
+// The map keys are binary names and values are filesystem paths.
+func WithInstrumentedBinaries(binaries map[string]string) Option {
+	return func(e *CoverageEngine) {
+		if e.binaries == nil {
+			e.binaries = make(map[string]string)
+		}
+		for k, v := range binaries {
+			e.binaries[k] = v
+		}
+	}
+}
+
+// BuildInstrumented builds a Go package with coverage instrumentation enabled.
+// It runs `go build -cover -o output pkg` and returns the path to the
+// instrumented binary. The binary will write coverage data to GOCOVERDIR
+// when it exits.
+func BuildInstrumented(ctx context.Context, pkg, output string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "build", "-cover", "-o", output, pkg)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("go build -cover %s: %w", pkg, err)
+	}
+	return output, nil
+}
+
 // NewCoverageEngine creates a new coverage-enabled scripttest engine.
 func NewCoverageEngine(options ...Option) *CoverageEngine {
 	engine := &CoverageEngine{
@@ -144,12 +173,33 @@ func (e *CoverageEngine) RunScript(name, content string) (*Result, error) {
 	}
 
 	// Set up script environment
-	scriptEnv := make([]string, 0, len(e.environment)+2)
+	scriptEnv := make([]string, 0, len(e.environment)+4)
 	for k, v := range e.environment {
 		scriptEnv = append(scriptEnv, fmt.Sprintf("%s=%s", k, v))
 	}
 	scriptEnv = append(scriptEnv, fmt.Sprintf("GOCOVERDIR=%s", coverDir))
 	scriptEnv = append(scriptEnv, "GO_INTEGRATION_COVERAGE=1")
+
+	// Create a bin directory with instrumented binaries and prepend to PATH.
+	if len(e.binaries) > 0 {
+		binDir := filepath.Join(coverDir, "bin")
+		os.MkdirAll(binDir, 0755)
+		for name, srcPath := range e.binaries {
+			dst := filepath.Join(binDir, name)
+			// Copy or symlink the instrumented binary.
+			if err := os.Symlink(srcPath, dst); err != nil {
+				// Fall back to copying if symlink fails (e.g. cross-device).
+				data, readErr := os.ReadFile(srcPath)
+				if readErr != nil {
+					return nil, fmt.Errorf("reading instrumented binary %s: %w", srcPath, readErr)
+				}
+				if writeErr := os.WriteFile(dst, data, 0755); writeErr != nil {
+					return nil, fmt.Errorf("copying instrumented binary to %s: %w", dst, writeErr)
+				}
+			}
+		}
+		scriptEnv = append(scriptEnv, fmt.Sprintf("PATH=%s:%s", binDir, os.Getenv("PATH")))
+	}
 
 	// Create script engine
 	engine := script.NewEngine()
@@ -227,11 +277,46 @@ func (e *CoverageEngine) Reset() {
 	e.coverageData = nil
 }
 
-// loadCoverageFromDir loads coverage data from a directory.
+// loadCoverageFromDir loads coverage data from a GOCOVERDIR directory.
+// It reads covmeta.* and covcounters.* files written by coverage-instrumented
+// binaries and returns the first Pod found, or an error if the directory
+// contains no valid coverage data.
 func (e *CoverageEngine) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
-	// This would typically use covutil's coverage loading functionality
-	// For now, return a placeholder implementation
-	return &covutil.Pod{}, nil
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading coverage dir: %w", err)
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("no coverage files in %s", dir)
+	}
+
+	set, err := covutil.LoadCoverageSet(os.DirFS(dir))
+	if err != nil {
+		return nil, fmt.Errorf("loading coverage set from %s: %w", dir, err)
+	}
+	if len(set.Pods) == 0 {
+		return nil, fmt.Errorf("no coverage pods found in %s", dir)
+	}
+
+	// Return the first pod, enriched with engine labels.
+	pod := set.Pods[0]
+	if pod.Labels == nil {
+		pod.Labels = make(map[string]string)
+	}
+	pod.Labels["source"] = "scripttest"
+	pod.Labels["coverage_dir"] = dir
+	for k, v := range e.environment {
+		if strings.HasPrefix(k, "COVUTIL_LABEL_") {
+			pod.Labels[strings.TrimPrefix(k, "COVUTIL_LABEL_")] = v
+		}
+	}
+
+	// If multiple pods exist, merge remaining into sub-pods.
+	if len(set.Pods) > 1 {
+		pod.SubPods = set.Pods[1:]
+	}
+
+	return pod, nil
 }
 
 // GetStats returns statistics about the coverage engine.

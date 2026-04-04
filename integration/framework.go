@@ -384,7 +384,32 @@ func (f *Framework) runPerformanceTest(spec TestSpec, env []string, result *Test
 }
 
 func (f *Framework) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
-	// This would use covutil's coverage loading functionality
-	// For now, return a placeholder implementation
-	return &covutil.Pod{}, nil
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading coverage dir: %w", err)
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("no coverage files in %s", dir)
+	}
+
+	set, err := covutil.LoadCoverageSet(os.DirFS(dir))
+	if err != nil {
+		return nil, fmt.Errorf("loading coverage set from %s: %w", dir, err)
+	}
+	if len(set.Pods) == 0 {
+		return nil, fmt.Errorf("no coverage pods found in %s", dir)
+	}
+
+	pod := set.Pods[0]
+	if pod.Labels == nil {
+		pod.Labels = make(map[string]string)
+	}
+	pod.Labels["source"] = "integration"
+	pod.Labels["coverage_dir"] = dir
+
+	if len(set.Pods) > 1 {
+		pod.SubPods = set.Pods[1:]
+	}
+
+	return pod, nil
 }
