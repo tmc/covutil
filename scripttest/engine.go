@@ -17,6 +17,25 @@ import (
 	"rsc.io/script"
 )
 
+// Phase indicates whether a CommandHook is being called before or after a command.
+type Phase int
+
+const (
+	PhaseBefore Phase = iota
+	PhaseAfter
+)
+
+// CommandHook is called before and after each exec command in a script.
+// Phase distinguishes before/after. For PhaseAfter, exitCode contains the
+// command's exit status; for PhaseBefore it is always 0.
+type CommandHook func(ctx context.Context, phase Phase, cmd string, exitCode int) error
+
+// CommandCoverage holds per-command coverage data collected via command hooks.
+type CommandCoverage struct {
+	Command  string
+	Coverage *covutil.Pod
+}
+
 // CollectionMode defines how coverage data is collected during script execution.
 type CollectionMode string
 
@@ -40,18 +59,20 @@ type CoverageEngine struct {
 	coverageDir  string
 	environment  map[string]string
 	binaries     map[string]string // name -> path to instrumented binary
+	commandHook  CommandHook
 	mu           sync.RWMutex
 	coverageData []*covutil.Pod
 }
 
 // Result represents the outcome of a script execution.
 type Result struct {
-	Name     string
-	Success  bool
-	Output   string
-	Error    error
-	Duration time.Duration
-	Coverage *covutil.Pod
+	Name             string
+	Success          bool
+	Output           string
+	Error            error
+	Duration         time.Duration
+	Coverage         *covutil.Pod
+	CommandCoverages []CommandCoverage // per-command coverage when hook is set
 }
 
 // Option configures a CoverageEngine.
@@ -94,6 +115,14 @@ func WithEnvironment(env map[string]string) Option {
 		for k, v := range env {
 			e.environment[k] = v
 		}
+	}
+}
+
+// WithCommandHook sets a hook that is called before and after each exec
+// command in a script. This enables per-command coverage collection.
+func WithCommandHook(hook CommandHook) Option {
+	return func(e *CoverageEngine) {
+		e.commandHook = hook
 	}
 }
 
@@ -204,6 +233,14 @@ func (e *CoverageEngine) RunScript(name, content string) (*Result, error) {
 	// Create script engine
 	engine := script.NewEngine()
 
+	// Install per-command coverage hook if configured.
+	var cmdCoverages []CommandCoverage
+	if e.commandHook != nil {
+		wrapExecCmd(engine, e.commandHook, coverDir, &cmdCoverages, func(dir string) (*covutil.Pod, error) {
+			return e.loadCoverageFromDir(dir)
+		})
+	}
+
 	// Configure timeout
 	ctx := context.Background()
 	if e.timeout > 0 {
@@ -239,6 +276,7 @@ func (e *CoverageEngine) RunScript(name, content string) (*Result, error) {
 		result.Coverage = coverage
 		e.coverageData = append(e.coverageData, coverage)
 	}
+	result.CommandCoverages = cmdCoverages
 
 	return result, nil
 }
