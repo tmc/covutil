@@ -42,7 +42,8 @@ import (
 var (
 	inputDir    = flag.String("i", "", "input directory to scan recursively for coverage data")
 	baselineDir = flag.String("baseline", "", "baseline coverage directory for diff view")
-	scriptsGlob = flag.String("scripts", "", "glob pattern for scripttest txtar files")
+	scriptsGlob    = flag.String("scripts", "", "glob pattern for scripttest txtar files")
+	scriptCovDir   = flag.String("script-coverage", "", "directory with per-script coverage subdirs")
 	httpAddr    = flag.String("http", ":8080", "HTTP server address")
 	title       = flag.String("title", "Coverage Report", "custom title for the web interface")
 	openBrowser = flag.Bool("open", false, "open browser automatically after starting server")
@@ -94,7 +95,7 @@ func main() {
 	var scriptMap map[string]*ScriptInfo
 	if *scriptsGlob != "" {
 		var err error
-		scriptMap, err = loadScripts(*scriptsGlob, tree)
+		scriptMap, err = loadScripts(*scriptsGlob, tree, *scriptCovDir)
 		if err != nil {
 			log.Fatalf("failed to load scripts: %v", err)
 		}

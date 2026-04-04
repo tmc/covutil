@@ -76,8 +76,12 @@ func parseScriptLines(data []byte) []ScriptLine {
 }
 
 // loadScripts finds txtar files matching pattern and builds ScriptInfo entries.
-// If tree is non-nil, coverage correlation is attempted.
-func loadScripts(pattern string, tree *covtree.CoverageTree) (map[string]*ScriptInfo, error) {
+// If coverageRoot is non-empty, it is scanned for per-script coverage
+// subdirectories named after each script (e.g., <coverageRoot>/help/ for
+// help.txtar). Each subdirectory is loaded as an independent coverage tree
+// to determine which packages the script exercises.
+// If coverageRoot is empty, tree is used for metadata-based correlation.
+func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string) (map[string]*ScriptInfo, error) {
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		return nil, err
@@ -90,19 +94,36 @@ func loadScripts(pattern string, tree *covtree.CoverageTree) (map[string]*Script
 		}
 		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		info := &ScriptInfo{
-			Name:     name,
-			Lines:    parseScriptLines(data),
-			Packages: correlatePackages(name, tree),
+			Name:  name,
+			Lines: parseScriptLines(data),
 		}
+
+		// Try per-script coverage directory first.
+		if coverageRoot != "" {
+			scriptCovDir := filepath.Join(coverageRoot, name)
+			if st, err := os.Stat(scriptCovDir); err == nil && st.IsDir() {
+				info.CoverDir = scriptCovDir
+				st := covtree.NewCoverageTree()
+				if err := st.LoadFromNestedRepository(scriptCovDir); err == nil {
+					for importPath := range st.Packages {
+						info.Packages = append(info.Packages, importPath)
+					}
+				}
+			}
+		}
+
+		// Fall back to metadata-based correlation.
+		if len(info.Packages) == 0 {
+			info.Packages = correlatePackages(name, tree)
+		}
+
 		scripts[name] = info
 	}
 	return scripts, nil
 }
 
 // correlatePackages returns package import paths from the coverage tree
-// that are associated with the named script. For now this uses a simple
-// heuristic: scan package metadata for a script_name label matching the
-// script name. If no metadata match is found, return nil.
+// that are associated with the named script via the script_name metadata label.
 func correlatePackages(scriptName string, tree *covtree.CoverageTree) []string {
 	if tree == nil {
 		return nil

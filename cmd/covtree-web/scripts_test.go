@@ -96,7 +96,7 @@ hello
 		t.Fatal(err)
 	}
 
-	scripts, err := loadScripts(filepath.Join(dir, "*.txtar"), nil)
+	scripts, err := loadScripts(filepath.Join(dir, "*.txtar"), nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ hello
 
 func TestLoadScriptsNoMatch(t *testing.T) {
 	dir := t.TempDir()
-	scripts, err := loadScripts(filepath.Join(dir, "*.txtar"), nil)
+	scripts, err := loadScripts(filepath.Join(dir, "*.txtar"), nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
