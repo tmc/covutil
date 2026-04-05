@@ -142,14 +142,15 @@ const indexTemplate = `<!DOCTYPE html>
 		.line-blank { color: rgb(40, 40, 40); }
 		.line-file-content { color: rgb(160, 160, 160); }
 		.cov-badge {
-			background: rgb(40, 50, 60);
-			color: rgb(140, 180, 220);
-			padding: 0 5px;
+			background: rgb(30, 45, 65);
+			color: rgb(160, 200, 240);
+			padding: 1px 7px;
 			border-radius: 3px;
 			font-size: 11px;
 			cursor: pointer;
+			border: 1px solid rgb(60, 90, 130);
 		}
-		.cov-badge:hover { background: rgb(50, 65, 80); }
+		.cov-badge:hover { background: rgb(40, 60, 90); border-color: rgb(80, 120, 170); }
 		.cmd-cov { font-size: 12px; }
 
 		/* Diff summary */
@@ -172,6 +173,27 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 
 		.empty-msg { color: rgb(128, 128, 128); padding: 20px 0; }
+		.loading-msg { color: rgb(100, 100, 100); padding: 12px 0; font-size: 13px; }
+		.error-msg { color: rgb(192, 80, 80); padding: 12px 0; font-size: 13px; }
+		.filter-feedback { color: rgb(100, 100, 100); font-size: 12px; padding: 2px 0 6px; }
+		.filter-clear {
+			font-family: Menlo, monospace;
+			font-size: 14px;
+			background: transparent;
+			color: rgb(100, 100, 100);
+			border: none;
+			cursor: pointer;
+			padding: 0 4px;
+			margin-left: -28px;
+			z-index: 1;
+			position: relative;
+		}
+		.filter-clear:hover { color: rgb(200, 200, 200); }
+		.cmd-detail-block {
+			padding: 2px 0 2px 40px;
+			font-size: 12px;
+			line-height: 1.5;
+		}
 
 		/* Tab badges */
 		.tab-badge {
@@ -273,11 +295,12 @@ const indexTemplate = `<!DOCTYPE html>
 			</div>
 
 			<div class="filter-bar">
-				<input type="text" id="filter" placeholder="pattern" size="30">
+				<input type="text" id="filter" placeholder="pattern" size="30"><button class="filter-clear" id="filter-clear" onclick="clearFilter()" title="clear filter" style="display:none">&times;</button>
 				<input type="number" id="minCov" placeholder="min%" size="5" step="0.1" min="0" max="100">
 				<input type="number" id="maxCov" placeholder="max%" size="5" step="0.1" min="0" max="100">
 				<button onclick="loadPackages()">filter</button>
 			</div>
+			<div class="filter-feedback" id="filter-feedback"></div>
 
 			<div id="packages-list"></div>
 		</div>
@@ -301,18 +324,21 @@ const indexTemplate = `<!DOCTYPE html>
 			<div id="script-detail" style="display:none">
 				<div class="section-header" id="script-detail-name"></div>
 				<div id="script-detail-packages" style="padding:4px 0;"></div>
-				<pre class="script-pre" id="script-detail-lines"></pre>
+				<div class="script-pre" id="script-detail-lines"></div>
 			</div>
 		</div>
 
 	</div>
 
 	<script>
+		var totalPackageCount = {{.Summary.TotalPackages}};
+
 		function switchTab(name) {
 			document.querySelectorAll('.tab-content').forEach(function(el) { el.style.display = 'none'; });
 			document.querySelectorAll('.tab-btn').forEach(function(el) { el.classList.remove('active'); });
 			document.getElementById(name + '-view').style.display = '';
 			document.querySelector('[data-tab="' + name + '"]').classList.add('active');
+			updateURL();
 		}
 
 		function covClass(rate) {
@@ -329,6 +355,17 @@ const indexTemplate = `<!DOCTYPE html>
 
 		function pct(v) { return (v * 100).toFixed(1) + '%'; }
 
+		function clearFilter() {
+			document.getElementById('filter').value = '';
+			document.getElementById('filter-clear').style.display = 'none';
+			loadPackages();
+		}
+
+		function updateFilterClear() {
+			var v = document.getElementById('filter').value;
+			document.getElementById('filter-clear').style.display = v ? '' : 'none';
+		}
+
 		function loadPackages() {
 			var filter = document.getElementById('filter').value;
 			var minCov = document.getElementById('minCov').value;
@@ -338,14 +375,25 @@ const indexTemplate = `<!DOCTYPE html>
 			if (minCov) url += 'min_coverage=' + (parseFloat(minCov) / 100) + '&';
 			if (maxCov) url += 'max_coverage=' + (parseFloat(maxCov) / 100) + '&';
 
+			updateFilterClear();
+			updateURL();
+
+			var c = document.getElementById('packages-list');
+			c.innerHTML = '<div class="loading-msg">loading...</div>';
+			document.getElementById('filter-feedback').textContent = '';
+
 			fetch(url)
-				.then(function(r) { return r.json(); })
+				.then(function(r) {
+					if (!r.ok) throw new Error('failed to load packages (HTTP ' + r.status + ')');
+					return r.json();
+				})
 				.then(function(data) {
-					var c = document.getElementById('packages-list');
 					if (!data || data.length === 0) {
 						c.innerHTML = '<div class="empty-msg">no packages match filter</div>';
+						document.getElementById('filter-feedback').textContent = 'showing 0 of ' + totalPackageCount + ' packages';
 						return;
 					}
+					document.getElementById('filter-feedback').textContent = 'showing ' + data.length + ' of ' + totalPackageCount + ' packages';
 					var html = '';
 					data.forEach(function(pkg) {
 						var id = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
@@ -370,6 +418,9 @@ const indexTemplate = `<!DOCTYPE html>
 						html += '</div>';
 					});
 					c.innerHTML = html;
+				})
+				.catch(function(err) {
+					c.innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
 				});
 		}
 
@@ -396,7 +447,10 @@ const indexTemplate = `<!DOCTYPE html>
 			el.innerHTML = '<div class="src-view src-nodata">loading...</div>';
 			el.style.display = '';
 			fetch('/api/source?file=' + encodeURIComponent(file))
-				.then(function(r) { return r.json(); })
+				.then(function(r) {
+					if (!r.ok) throw new Error('failed to load source (HTTP ' + r.status + ')');
+					return r.json();
+				})
 				.then(function(data) {
 					if (data.error) {
 						el.innerHTML = '<div class="src-view src-nodata">' + data.error + '</div>';
@@ -404,6 +458,9 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 					sourceCache[file] = data;
 					el.innerHTML = renderSource(data);
+				})
+				.catch(function(err) {
+					el.innerHTML = '<div class="src-view error-msg">' + err.message + '</div>';
 				});
 		}
 
@@ -443,6 +500,8 @@ const indexTemplate = `<!DOCTYPE html>
 		var hideUnchanged = true;
 
 		function loadDiff() {
+			document.getElementById('diff-summary-bar').innerHTML = '<div class="loading-msg">loading...</div>';
+			document.getElementById('diff-packages-list').innerHTML = '';
 			fetch('/api/diff?detail=full')
 				.then(function(r) {
 					if (r.status === 404) {
@@ -450,6 +509,7 @@ const indexTemplate = `<!DOCTYPE html>
 							'<div class="empty-msg">no baseline configured (use -baseline flag)</div>';
 						return null;
 					}
+					if (!r.ok) throw new Error('failed to load diff (HTTP ' + r.status + ')');
 					return r.json();
 				})
 				.then(function(data) {
@@ -465,6 +525,9 @@ const indexTemplate = `<!DOCTYPE html>
 						s.PackagesImproved + '/' + s.PackagesRegressed + '/' + s.PackagesUnchanged + '</div></div>' +
 						'</div>';
 					renderDiffPackages();
+				})
+				.catch(function(err) {
+					document.getElementById('diff-summary-bar').innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
 				});
 		}
 
@@ -472,6 +535,7 @@ const indexTemplate = `<!DOCTYPE html>
 			diffSort = mode;
 			document.getElementById('sort-delta').classList.toggle('active', mode === 'delta');
 			document.getElementById('sort-name').classList.toggle('active', mode === 'name');
+			updateURL();
 			if (diffData) renderDiffPackages();
 		}
 
@@ -532,10 +596,14 @@ const indexTemplate = `<!DOCTYPE html>
 
 		// Scripts
 		function loadScriptsList() {
+			var c = document.getElementById('scripts-list');
+			c.innerHTML = '<div class="loading-msg">loading...</div>';
 			fetch('/api/scripts')
-				.then(function(r) { return r.json(); })
+				.then(function(r) {
+					if (!r.ok) throw new Error('failed to load scripts (HTTP ' + r.status + ')');
+					return r.json();
+				})
 				.then(function(list) {
-					var c = document.getElementById('scripts-list');
 					if (!list || list.length === 0) {
 						c.innerHTML = '<div class="empty-msg">no scripts loaded (use -scripts flag)</div>';
 						return;
@@ -550,12 +618,22 @@ const indexTemplate = `<!DOCTYPE html>
 							'</span></div>';
 					});
 					c.innerHTML = html;
+				})
+				.catch(function(err) {
+					c.innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
 				});
 		}
 
 		function loadScriptDetail(name) {
+			document.getElementById('script-detail-name').textContent = name;
+			document.getElementById('script-detail-packages').innerHTML = '';
+			document.getElementById('script-detail-lines').innerHTML = '<span class="loading-msg">loading...</span>';
+			document.getElementById('script-detail').style.display = '';
 			fetch('/api/scripts?name=' + encodeURIComponent(name))
-				.then(function(r) { return r.json(); })
+				.then(function(r) {
+					if (!r.ok) throw new Error('failed to load script (HTTP ' + r.status + ')');
+					return r.json();
+				})
 				.then(function(info) {
 					document.getElementById('script-detail-name').textContent = info.name;
 					var pkgHtml = '';
@@ -570,29 +648,62 @@ const indexTemplate = `<!DOCTYPE html>
 						pkgHtml = '<span class="cov-none">no coverage correlation</span>';
 					}
 					document.getElementById('script-detail-packages').innerHTML = pkgHtml;
-					var pre = document.getElementById('script-detail-lines');
+					var container = document.getElementById('script-detail-lines');
 					var html = '';
 					info.lines.forEach(function(ln) {
 						var cls = 'line-' + ln.kind;
 						var num = String(ln.number).padStart(4, ' ');
 						var text = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 						var gutter = ln.executed ? '<span class="line-gutter executable">&#x25cf;</span>' : '<span class="line-gutter"> </span>';
-						html += '<span class="line-num">' + num + '</span> ' + gutter + ' <span class="' + cls + '">' + text + '</span>';
+						html += '<div style="white-space:pre"><span class="line-num">' + num + '</span> ' + gutter + ' <span class="' + cls + '">' + text + '</span>';
 						if (ln.coverage && ln.coverage.length > 0) {
-							html += '  <span class="cov-badge" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'inline\':\'none\'">' + ln.coverage.length + ' pkg' + (ln.coverage.length > 1 ? 's' : '') + '</span>';
-							html += '<span class="cmd-cov" style="display:none">';
+							var badgeId = 'cov_detail_' + ln.number;
+							html += '  <span class="cov-badge" onclick="var el=document.getElementById(\'' + badgeId + '\');el.style.display=el.style.display===\'none\'?\'block\':\'none\'">' + ln.coverage.length + ' pkg' + (ln.coverage.length > 1 ? 's' : '') + '</span>';
+						}
+						html += '</div>';
+						if (ln.coverage && ln.coverage.length > 0) {
+							var badgeId = 'cov_detail_' + ln.number;
+							html += '<div class="cmd-detail-block" id="' + badgeId + '" style="display:none">';
 							ln.coverage.forEach(function(c) {
 								var rate = (c.coverage_rate * 100).toFixed(1);
-								var cls2 = c.coverage_rate > 0.8 ? 'cov-high' : c.coverage_rate > 0.5 ? 'cov-medium' : 'cov-low';
-								html += '\n      <span class="' + cls2 + '">' + rate + '%</span> ' + c.import_path + ' (' + c.covered_lines + '/' + c.total_lines + ')';
+								var cls2 = c.coverage_rate > 0.8 ? 'cov-high' : c.coverage_rate > 0.5 ? 'cov-mid' : 'cov-low';
+								html += '<div><span class="' + cls2 + '">' + rate + '%</span> ' + c.import_path + ' <span class="cov-none">(' + c.covered_lines + '/' + c.total_lines + ')</span></div>';
 							});
-							html += '</span>';
+							html += '</div>';
 						}
-						html += '\n';
 					});
-					pre.innerHTML = html;
-					document.getElementById('script-detail').style.display = '';
+					container.innerHTML = html;
+				})
+				.catch(function(err) {
+					document.getElementById('script-detail-lines').innerHTML = '<span class="error-msg">' + err.message + '</span>';
 				});
+		}
+
+		// URL state
+		function updateURL() {
+			var params = new URLSearchParams();
+			var activeTab = document.querySelector('.tab-btn.active');
+			var tab = activeTab ? activeTab.getAttribute('data-tab') : 'coverage';
+			if (tab !== 'coverage') params.set('tab', tab);
+			var filter = document.getElementById('filter').value;
+			if (filter) params.set('filter', filter);
+			if (diffSort !== 'delta') params.set('sort', diffSort);
+			var qs = params.toString();
+			var url = window.location.pathname + (qs ? '?' + qs : '');
+			history.replaceState(null, '', url);
+		}
+
+		function restoreFromURL() {
+			var params = new URLSearchParams(window.location.search);
+			var tab = params.get('tab');
+			var filter = params.get('filter');
+			var sort = params.get('sort');
+			if (filter) {
+				document.getElementById('filter').value = filter;
+				updateFilterClear();
+			}
+			if (sort) diffSort = sort;
+			return tab || 'coverage';
 		}
 
 		// Lazy-load tab data.
@@ -600,11 +711,17 @@ const indexTemplate = `<!DOCTYPE html>
 		var origSwitch = switchTab;
 		switchTab = function(name) {
 			origSwitch(name);
-			if (name === 'diff' && !diffLoaded) { diffLoaded = true; setDiffSort('delta'); loadDiff(); }
+			if (name === 'diff' && !diffLoaded) { diffLoaded = true; setDiffSort(diffSort); loadDiff(); }
 			if (name === 'scripts' && !scriptsLoaded) { scriptsLoaded = true; loadScriptsList(); }
 		};
 
-		document.addEventListener('DOMContentLoaded', function() { loadPackages(); });
+		document.addEventListener('DOMContentLoaded', function() {
+			var tab = restoreFromURL();
+			loadPackages();
+			if (tab !== 'coverage') switchTab(tab);
+
+			document.getElementById('filter').addEventListener('input', updateFilterClear);
+		});
 
 		document.addEventListener('keydown', function(e) {
 			if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
