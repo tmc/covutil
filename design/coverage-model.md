@@ -1,6 +1,6 @@
 # Coverage Model
 
-Status: design decisions settled (2026-04-05)
+Status: design decisions settled, implementation planned (2026-04-05)
 
 This document defines the canonical coverage attribution model shared by CLI,
 web, and diff surfaces.
@@ -9,7 +9,7 @@ web, and diff surfaces.
 
 - The canonical data unit is the coverage block.
 - Source lines are a projection for display.
-- Attribution data is represented as a shared graph in `covtree/attribution`.
+- Attribution data is represented as a shared graph in `covtree/attribution` (target package, not yet implemented).
 - `covdiff` evolves in place and consumes the same underlying model.
 
 ## Canonical entities

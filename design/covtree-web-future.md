@@ -1,5 +1,7 @@
 # covtree-web — Future Work
 
+Status: forward-looking design (2026-04-05)
+
 Forward-looking features beyond covtree-web v2. Each item should be scoped and
 designed independently when needed.
 

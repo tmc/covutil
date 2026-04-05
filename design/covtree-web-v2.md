@@ -1,6 +1,6 @@
 # Design: covtree-web v2 — Differential Coverage & Script Attribution
 
-**Status: Shipped** (2026-04-04)
+Status: shipped (2026-04-04)
 
 Implementation landed on 2026-04-04. See test files for verification:
 `covtree/diff_test.go`, `cmd/covtree-web/scripts_test.go`,
