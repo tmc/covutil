@@ -91,15 +91,20 @@ func main() {
 		log.Printf("warning: %v", err)
 	}
 
-	// Also load any text coverage profiles (.cov files) in the input directory.
-	profiles, _ := filepath.Glob(filepath.Join(*inputDir, "*.cov"))
-	for _, p := range profiles {
-		if err := tree.LoadFromProfile(p); err != nil {
-			log.Printf("warning: failed to load profile %s: %v", p, err)
-		} else {
-			log.Printf("loaded profile %s", filepath.Base(p))
+	// Also load any text coverage profiles (.cov files) recursively.
+	filepath.WalkDir(*inputDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
 		}
-	}
+		if filepath.Ext(p) == ".cov" {
+			if err := tree.LoadFromProfile(p); err != nil {
+				log.Printf("warning: failed to load profile %s: %v", p, err)
+			} else {
+				log.Printf("loaded profile %s", filepath.Base(p))
+			}
+		}
+		return nil
+	})
 
 	if len(tree.Packages) == 0 {
 		log.Fatalf("no coverage data found in %s", *inputDir)
