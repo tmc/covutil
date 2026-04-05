@@ -84,11 +84,25 @@ func main() {
 		log.Fatalf("input directory does not exist: %s", *inputDir)
 	}
 
-	// Load coverage data from nested repository
+	// Load coverage data from nested repository and text profiles.
 	tree := covtree.NewCoverageTree()
 	log.Printf("loading coverage data from %s...", *inputDir)
 	if err := tree.LoadFromNestedRepository(*inputDir); err != nil {
-		log.Fatalf("failed to load coverage data from %s: %v", *inputDir, err)
+		log.Printf("warning: %v", err)
+	}
+
+	// Also load any text coverage profiles (.cov files) in the input directory.
+	profiles, _ := filepath.Glob(filepath.Join(*inputDir, "*.cov"))
+	for _, p := range profiles {
+		if err := tree.LoadFromProfile(p); err != nil {
+			log.Printf("warning: failed to load profile %s: %v", p, err)
+		} else {
+			log.Printf("loaded profile %s", filepath.Base(p))
+		}
+	}
+
+	if len(tree.Packages) == 0 {
+		log.Fatalf("no coverage data found in %s", *inputDir)
 	}
 
 	// Load baseline if specified
