@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/tmc/covutil/covtree"
 )
 
 var cmdSrc = &Command{
@@ -54,8 +52,8 @@ func runSrc(ctx context.Context, args []string) error {
 		return fmt.Errorf("must specify file with -file flag")
 	}
 
-	tree := covtree.NewCoverageTree()
-	if err := tree.LoadFromNestedRepository(*srcInputDir); err != nil {
+	tree, err := loadCoverageTree(*srcInputDir)
+	if err != nil {
 		return fmt.Errorf("load coverage: %w", err)
 	}
 
