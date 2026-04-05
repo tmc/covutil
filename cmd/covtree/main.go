@@ -148,6 +148,9 @@ var commands = []*Command{
 	cmdJSON,
 	cmdDebug,
 	cmdHTML,
+	cmdAttr,
+	cmdCount,
+	cmdSrc,
 }
 
 func init() {
