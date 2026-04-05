@@ -13,7 +13,7 @@
 //	-i directory              input directory to scan recursively for coverage data
 //	-baseline directory       baseline coverage directory for diff view
 //	-scripts glob             glob pattern for scripttest txtar files
-//	-script-coverage directory directory with per-script coverage subdirs
+//	-script-coverage directory override per-script coverage dir (default: coverage/ next to scripts)
 //	-http address             HTTP server address (default :8080)
 //	-title string             custom title for the web interface
 //	-open                     open browser automatically after starting server
@@ -27,10 +27,10 @@
 //
 //	covtree-web -i=./coverage -baseline=./baseline-cov
 //
-// Full example with script attribution and per-script coverage:
+// Full example with script attribution (coverage auto-discovered from testdata/coverage/):
 //
 //	covtree-web -i=./coverage -baseline=./baseline-cov \
-//	    -scripts='./testdata/*.txtar' -script-coverage=./cov-per-script \
+//	    -scripts='./testdata/*.txtar' \
 //	    -http=:9000 -title="My Project Coverage" -open -watch
 package main
 
@@ -44,6 +44,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -109,8 +110,17 @@ func main() {
 	// Load scripts if specified
 	var scriptMap map[string]*ScriptInfo
 	if *scriptsGlob != "" {
+		covDir := *scriptCovDir
+		if covDir == "" {
+			// Auto-discover coverage/ directory next to scripts.
+			dir := filepath.Dir(*scriptsGlob)
+			candidate := filepath.Join(dir, "coverage")
+			if st, err := os.Stat(candidate); err == nil && st.IsDir() {
+				covDir = candidate
+			}
+		}
 		var err error
-		scriptMap, err = loadScripts(*scriptsGlob, tree, *scriptCovDir)
+		scriptMap, err = loadScripts(*scriptsGlob, tree, covDir)
 		if err != nil {
 			log.Fatalf("failed to load scripts: %v", err)
 		}
@@ -186,7 +196,7 @@ The flags are:
 	-i directory              input directory to scan recursively for coverage data
 	-baseline directory       baseline coverage directory for diff view
 	-scripts glob             glob pattern for scripttest txtar files
-	-script-coverage directory directory with per-script coverage subdirs
+	-script-coverage directory override per-script coverage dir (default: coverage/ next to scripts)
 	-http address             HTTP server address (default :8080)
 	-title string             custom title for the web interface
 	-open                     open browser automatically after starting server
@@ -197,7 +207,7 @@ Examples:
 	covtree-web -i=./coverage -open
 	covtree-web -i=./coverage -baseline=./baseline-cov
 	covtree-web -i=./coverage -baseline=./baseline-cov \
-	    -scripts='./testdata/*.txtar' -script-coverage=./cov-per-script \
+	    -scripts='./testdata/*.txtar' \
 	    -http=:9000 -title="My Project Coverage" -open -watch
 `)
 }
