@@ -1,218 +1,145 @@
-# Per-Command Coverage Snapshots — Design Sketch
+# Per-Command Coverage Snapshots
 
-**Status: Phase 1 (Approach A) shipped** (2026-04-04). Phase 2 (web UI wiring)
-shipped same day. Phase 3 (Approach B, in-process snapshots) deferred.
+Status: Approach A shipped (2026-04-04). Approach B deferred.
+
+This document covers scripttest command attribution: which `exec` line caused
+which Go blocks to execute.
+
+## Settled semantics
+
+- Only `exec` lines produce coverage.
+- Coverage from failing `exec` lines is kept.
+- Background process coverage is best-effort under file-based collection and
+  may only appear at teardown.
+- The canonical stored unit is the coverage block. Package and line displays are
+  projections.
+- Collected data should flow into the shared attribution graph described in
+  `design/coverage-model.md`.
 
 ## Problem
 
-Scripttest scripts run instrumented Go binaries via `exec` commands. We want to
-attribute coverage to individual commands so the UI can show "this exec line
-exercised these Go packages/functions." Today we only get per-script coverage
-(one aggregate after the script finishes).
+Scripttest scripts run instrumented Go binaries via `exec`. We want to
+attribute coverage to individual script commands so CLI, web, and diff surfaces
+can answer:
 
-The core obstacle: Go coverage counters are in-process memory. GOCOVERDIR
-files are only written when the binary exits (or when `runtime/coverage` APIs
-are called explicitly). A script like:
+- which command exercised a package or function
+- which command contributed hits to a block
+- which command introduced new coverage in a diff
 
-    exec myapp serve &
-    exec myapp client do-thing
-    exec myapp client do-other-thing
+## Approach A: per-command GOCOVERDIR subdirectories
 
-produces coverage files only after each process terminates, and the background
-`serve` process may not terminate within the script at all.
+Approach A is the shipped mechanism.
 
-## Approach A: Binary-Restart Snapshots
+Each `exec` line gets its own GOCOVERDIR subdirectory:
 
-Snapshot GOCOVERDIR before and after each `exec` command. Compute the delta.
-
-### Mechanism
-
-1. Add a `CommandHook` interface to `CoverageEngine`:
-
-```go
-type CommandHook interface {
-    BeforeCommand(ctx context.Context, cmd string) error
-    AfterCommand(ctx context.Context, cmd string, exitCode int) error
-}
+```
+test-smoke-1234/
+  cmd-0/
+  cmd-1/
+  cmd-2/
 ```
 
-2. `BeforeCommand` records the set of covcounters.* files and their sizes
-   (or checksums) in the script's GOCOVERDIR.
+The `exec` wrapper temporarily points `GOCOVERDIR` at the command-specific
+directory, runs the real command, then loads coverage from that directory.
 
-3. `AfterCommand` loads any new or changed covcounters.* files, computes the
-   delta from the snapshot, and attaches it to the current `ScriptLine`.
+### Current hook shape
 
-4. The hook is injected into `rsc.io/script.Engine` via a custom `Cmd` wrapper
-   around the `exec` condition — the wrapper calls BeforeCommand, delegates to
-   the real exec, then calls AfterCommand.
+The current implementation uses a single hook function plus a phase enum:
+
+```go
+type Phase int
+
+const (
+    PhaseBefore Phase = iota
+    PhaseAfter
+)
+
+type CommandHook func(ctx context.Context, phase Phase, cmd string, exitCode int) error
+```
+
+This is the stable design direction. We do not need a separate
+`BeforeCommand`/`AfterCommand` interface.
+
+### Why this approach shipped first
+
+- Works with unmodified binaries built with `-cover`
+- No counter subtraction logic
+- Naturally isolates short-lived `exec` commands
+- Fits typical scripttest workloads
 
 ### Tradeoffs
 
-**Pros:**
-- Works with any Go binary, no source changes needed.
-- Uses only public GOCOVERDIR file format — no runtime/coverage dependency.
-- Each short-lived `exec` naturally flushes on exit.
+Pros:
+- Simple mental model: one command, one coverage directory
+- Parallel-safe for command-local coverage output
+- Easy to expose in web and CLI summaries
 
-**Cons:**
-- Background processes (`exec myapp &`) don't flush until killed. Coverage
-  from long-running processes is invisible until script cleanup.
-- Multiple concurrent execs (rare in scripttest but possible) produce
-  interleaved counter files — attribution is ambiguous.
-- File I/O per command: listing + reading GOCOVERDIR adds latency. For a
-  script with 50 exec lines this is ~50 directory scans.
-- Counter files accumulate across commands because the same meta hash is
-  reused. Delta computation must track cumulative counters and subtract,
-  not just look at "new files."
+Cons:
+- Duplicates metadata across command directories
+- Long-running background processes do not flush immediately
+- A single script line may still represent complex subprocess behavior
 
-### Cumulative Counter Problem
+## User-visible semantics
 
-Go's coverage format writes counters with monotonically increasing values
-across multiple runs sharing the same GOCOVERDIR. If command A writes
-counters [5, 0, 3] and command B writes [5, 2, 3], the delta for B is
-[0, 2, 0]. This requires:
+### Successful `exec`
 
-1. Before each command: load all current counter values into a snapshot map.
-2. After each command: load again, subtract snapshot to get the delta.
-3. Use `covutil.LoadCoverageSet()` for both loads — it handles pod format.
+Coverage is attached to the corresponding command.
 
-This is correct but expensive for large coverage sets. Mitigation: each
-command gets its own GOCOVERDIR subdirectory (see variant below).
+### Failing `exec`
 
-### Variant: Per-Command GOCOVERDIR Subdirectories
+Coverage is still attached to the command. This is intentional. Error paths are
+real behavior and should remain visible.
 
-Instead of snapshotting, give each `exec` its own GOCOVERDIR:
+### Background `exec ... &`
+
+Immediate attribution is best-effort only. Under Approach A, coverage may not
+exist until the process exits. If teardown produces coverage, it is attached at
+teardown rather than pretending it was visible earlier.
+
+## Surface projections
+
+The stored fact is block attribution per command. Surfaces may project that as:
+
+- package summaries for the Scripts tab
+- function/package deltas in CLI or diff output
+- line annotations in source views
+
+Those projections must not claim stronger precision than the underlying model.
+
+## CLI and web shape
+
+The web surface already exposes per-command package summaries.
+
+Planned CLI shape:
 
 ```
-test-myscript-1234/
-  cmd-0-exec-myapp-serve/    # GOCOVERDIR for command 0
-  cmd-1-exec-myapp-client/   # GOCOVERDIR for command 1
-  ...
+$ covtree attr -scripts=./testdata/*.txtar -script-coverage=./coverage
+smoke.txtar:
+  3  exec myapp login    -> auth, session
+  5  exec myapp profile  -> auth, user
+  7  exec myapp logout   -> auth
 ```
 
-The wrapper sets `GOCOVERDIR` to the per-command directory before exec and
-restores it after. Each directory contains only that command's coverage.
+The important part is not the exact text format. The important part is that the
+CLI derives its summaries from the same per-command block attribution as the
+web surface.
 
-**Pros:** No delta computation, no cumulative counter problem, trivially
-parallel-safe.
+## Deferred Approach B: in-process snapshots
 
-**Cons:** Each binary writes its own covmeta.* — duplicated across commands.
-For a script with N execs of the same binary, that's N copies of the same
-metadata file (~100KB each for large programs). Acceptable for typical scripts
-(5-20 commands), problematic at scale.
+Approach B remains deferred for long-running binaries.
 
-## Approach B: In-Process Counter Reads (runtime/coverage)
+The likely shape is:
+- binary opts in explicitly
+- runtime snapshots come from `runtime/coverage`
+- the same shared attribution graph is populated
 
-Use Go 1.22+ `runtime/coverage` APIs to read counters without process exit.
+This is useful for background processes and long-lived servers, but it is not
+required for the common short-lived `exec` case.
 
-### Mechanism
+## Non-goal
 
-1. Instrument the binary under test to expose a coverage-snapshot endpoint.
-   This could be:
-   - An HTTP handler (`/debug/coverage/snapshot`) that calls
-     `runtime/coverage.WriteCounters(w)` and `runtime/coverage.WriteMeta(w)`.
-   - A signal handler (e.g., SIGUSR1) that writes to a well-known path.
-   - An RPC method if the binary already has an RPC server.
+Per-command collection does not try to erase the distinction between:
+- source artifacts that are themselves covered code
+- test artifacts that produce coverage of other code
 
-2. The `CommandHook.AfterCommand` implementation hits the snapshot endpoint
-   instead of scanning GOCOVERDIR files.
-
-3. `runtime/coverage.ClearCounters()` can optionally reset between commands
-   to get true per-command deltas without subtraction.
-
-### Tradeoffs
-
-**Pros:**
-- No file I/O overhead — counters are read from process memory.
-- Works for long-running/background processes (the key advantage).
-- `ClearCounters()` eliminates the cumulative counter problem entirely.
-- Snapshot is instantaneous — no race with concurrent writes.
-
-**Cons:**
-- Requires modifying the binary under test. Every binary that wants per-command
-  coverage must import a snapshot mechanism. This is invasive.
-- `runtime/coverage` APIs require the binary to be built with `-cover`. Already
-  true for our use case (BuildInstrumented), but the snapshot endpoint must also
-  be compiled in.
-- Signal-based approach doesn't work on Windows.
-- HTTP endpoint adds a dependency and a port to manage per process.
-- Not compatible with binaries you don't control (third-party tools in PATH).
-
-### Reducing Invasiveness: Auto-Injected Init Hook
-
-We could provide a blank-import package that installs the snapshot mechanism:
-
-```go
-// Package covsnapshot installs a SIGUSR1 handler that writes coverage
-// counters to $GOCOVERDIR/snapshot-<timestamp>.
-import _ "github.com/tmc/covutil/covsnapshot"
-```
-
-The `CommandHook` sends SIGUSR1 after each exec, waits for the snapshot file,
-then reads it. This keeps the source change to a single import line, and the
-package is a no-op when not built with `-cover`.
-
-For HTTP, a similar pattern:
-
-```go
-import _ "github.com/tmc/covutil/covsnapshot/http" // adds /debug/coverage/*
-```
-
-## Recommendation
-
-**Start with Approach A (per-command GOCOVERDIR subdirectories).** Rationale:
-
-1. It works with unmodified binaries — the Cmd wrapper is the only change.
-2. The metadata duplication cost is acceptable for scripttest workloads
-   (typically 5-20 exec commands per script).
-3. It solves the common case: short-lived `exec` commands that exit between
-   script lines. This is >90% of scripttest usage.
-4. The implementation is contained in one place: the Cmd wrapper in
-   `CoverageEngine`.
-
-**Defer Approach B** for the long-running process case. When needed, ship the
-`covsnapshot` blank-import package as an opt-in for binaries that run in the
-background. The `CommandHook` interface should be designed to support both
-approaches — file-based and endpoint-based — so B can be added without
-changing the hook contract.
-
-## Implementation Plan
-
-### Phase 1: CommandHook + Cmd Wrapper
-
-1. Define `CommandHook` interface in `scripttest/engine.go`.
-2. Implement `dirSnapshotHook` that creates per-command GOCOVERDIR subdirs.
-3. Wrap the `exec` command in `rsc.io/script.Engine` to call hooks.
-4. Add `PackageDelta` field to `ScriptLine` (as noted in future.md).
-5. Wire up in `CoverageEngine.RunScript` — opt-in via `WithCommandHooks()`.
-
-### Phase 2: Web UI
-
-1. `/api/scripts?name=X` response already includes `Lines` — add
-   `PackageDelta` to the JSON.
-2. Clicking a script line in the UI shows which packages/functions were
-   exercised by that specific command.
-
-### Phase 3 (Future): In-Process Snapshots
-
-1. Ship `covsnapshot` package with signal and HTTP variants.
-2. Add `endpointSnapshotHook` that implements `CommandHook` using HTTP/signal.
-3. Handle background processes: snapshot on script exit if process is still
-   running.
-
-## Open Questions
-
-- **Lock scope:** `RunScript` holds `e.mu.Lock()` for the entire execution.
-  The per-command GOCOVERDIR approach doesn't need the lock for coverage
-  loading (each command has its own directory), but the hook still runs inside
-  the lock. Should hooks run outside the lock? Probably fine for Phase 1 since
-  hooks are synchronous with command execution.
-
-- **exec vs other commands:** Should hooks fire for all script commands or
-  only `exec`? Only `exec` runs external binaries that produce coverage.
-  Conditions like `stdout`, `cmp`, `exists` don't. The Cmd wrapper should
-  only wrap `exec`.
-
-- **Merged counters:** When the same binary is exec'd multiple times, each
-  invocation writes separate counter files. The per-command subdir approach
-  handles this cleanly. But if we later want "cumulative up to this line"
-  semantics, we'll need to merge across subdirs.
+See `design/artifact-coverage.md`.

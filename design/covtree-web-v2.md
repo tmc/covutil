@@ -2,7 +2,9 @@
 
 **Status: Shipped** (2026-04-04)
 
-All phases below are implemented and tested.
+Implementation landed on 2026-04-04. See test files for verification:
+`covtree/diff_test.go`, `cmd/covtree-web/scripts_test.go`,
+`cmd/covtree-web/integration_test.go`, `scripttest/commandhook_test.go`.
 
 ## Problem
 

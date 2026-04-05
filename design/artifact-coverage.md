@@ -1,69 +1,97 @@
-# Artifact coverage in covtree-web
+# Artifact Coverage in covtree-web
 
 Status: design only (2026-04-05)
 
 ## Problem
 
-covtree-web has a `-scripts` flag for scripttest .txtar files. Should this
-generalize to other synthetic coverage formats (bash, python, gotemplate)?
+`covtree-web` already has `-scripts` for scripttest `.txtar` files. The open
+question is whether that should generalize into one user-facing artifact flag.
 
-## Key insight: two kinds of artifacts
+The answer is no.
 
-**Source artifacts** (bash, python, gotemplate): the artifact IS the code
-being covered. The synthetic tracker records which lines were executed and
-emits pods with synthetic import paths. These are coverage data.
+## Internal taxonomy
 
-**Test artifacts** (scripttest .txtar): the artifact is NOT source code.
-It's a test that PRODUCES coverage of Go code. Each exec line runs an
-instrumented binary. These are attribution data.
+The implementation should still use a shared vocabulary:
+
+- Coverage subject
+  The code whose coverage is being measured.
+
+- Coverage producer
+  The thing that caused coverage to happen.
+
+- Coverage container
+  The directory, profile, or pod carrying coverage data.
+
+This lets the internals stay coherent without forcing unrelated user-facing
+flags into one abstraction.
+
+## Two artifact kinds
+
+### Source artifacts
+
+Examples:
+- bash
+- python
+- gotemplate
+
+Here the artifact is the covered code. Synthetic trackers emit coverage data
+for it directly. These are coverage subjects.
+
+Home in the UI:
+- Coverage tab
+
+Load path:
+- `-i`
+
+### Test artifacts
+
+Example:
+- scripttest `.txtar`
+
+Here the artifact is not the covered code. It is a coverage producer that
+drives instrumented binaries and attributes coverage to Go code. These are
+attributors, not coverage subjects.
+
+Home in the UI:
+- Scripts tab
+
+Load path:
+- `-scripts`
 
 ## Design decision
 
-These are different data flows with different homes in the UI:
+Keep the user-facing separation:
 
-- **Source artifacts → Coverage tab**: loaded as pods via `-i`. The
-  synthetic tracker emits pods that appear as packages. No new flag
-  needed — `LoadFromNestedRepository` handles them like any other
-  coverage data.
+- Source artifacts load as coverage data via `-i`.
+- Test artifacts load as attribution sources via `-scripts`.
 
-- **Test artifacts → Scripts tab**: loaded via `-scripts` with the .txtar
-  source text. The tab shows what Go code each test exercises, with
-  per-command coverage attribution via cmd-N/ subdirectories.
+Do not introduce a unified `-artifacts` flag.
 
-No unified `-artifacts` flag. No rename. The current separation is correct.
+## Scripttest line semantics
 
-## Per-line coverage model for scripttest
+Within `.txtar` scripts:
 
-Each line in a .txtar test script has a role:
+- `exec` lines can produce coverage
+- conditions and assertions do not produce coverage
+- comments and file bodies are not coverage producers
 
-| Line type | Coverage meaning |
-|-----------|-----------------|
-| exec      | Runs instrumented binary → produces Go coverage (cmd-N/) |
-| condition | Verifies state, no coverage produced |
-| stdout/stderr | Assertion, no coverage produced |
-| comment   | Documentation |
-| file-header/file-content | Embedded test fixtures |
-
-Per-command coverage (cmd-N/ subdirectories) maps the Nth exec line
-to its isolated GOCOVERDIR, showing exactly which Go packages that
-command exercised.
+Per-command coverage data (`cmd-N/`) maps the Nth `exec` line to its isolated
+coverage output.
 
 ## Transitive synthetic coverage
 
-Scenario: `exec mytool -i=scripts/` where mytool internally runs
-synthetic trackers on bash/python files.
+Example:
 
-This requires mytool to flush synthetic pods to a discoverable location.
-This is a tracker output convention problem, not a viewer problem.
-covtree-web already displays whatever pods it finds.
+`exec mytool -i=scripts/`
 
-Status: deferred. When needed, the fix is in the tracker's output
-conventions, not in covtree-web.
+If `mytool` runs synthetic trackers internally, those trackers should flush
+their coverage data to a discoverable coverage container. That is a tracker
+output convention problem, not a viewer problem.
+
+`covtree-web` should display whatever valid coverage containers it is given.
 
 ## Auto-discovery
 
-When `-scripts` is set but `-script-coverage` is not, covtree-web
-looks for a `coverage/` directory next to the scripts glob pattern.
-The `-script-coverage` flag remains as an override for non-standard
-layouts. This follows the standard Go tooling pattern of convention
-with override.
+When `-scripts` is set but `-script-coverage` is not, `covtree-web` looks for a
+`coverage/` directory next to the scripts glob. The override flag remains for
+non-standard layouts.
