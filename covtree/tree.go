@@ -694,9 +694,16 @@ func (ct *CoverageTree) FilterPackages(filter Filter) []*PackageNode {
 
 func (ct *CoverageTree) matchesFilter(pkg *PackageNode, filter Filter) bool {
 	if filter.PackagePattern != "" {
-		matched, _ := filepath.Match(filter.PackagePattern, pkg.ImportPath)
-		if !matched {
-			return false
+		// If pattern has no glob metacharacters, do substring match.
+		if !strings.ContainsAny(filter.PackagePattern, "*?[") {
+			if !strings.Contains(pkg.ImportPath, filter.PackagePattern) {
+				return false
+			}
+		} else {
+			matched, _ := filepath.Match(filter.PackagePattern, pkg.ImportPath)
+			if !matched {
+				return false
+			}
 		}
 	}
 
