@@ -172,6 +172,38 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 
 		.empty-msg { color: rgb(128, 128, 128); padding: 20px 0; }
+
+		/* Tab badges */
+		.tab-badge {
+			font-size: 10px;
+			color: rgb(128, 128, 128);
+			margin-left: 3px;
+		}
+		.tab-btn.disabled { color: rgb(60, 60, 60); cursor: default; }
+
+		/* Script line gutter indicators */
+		.line-gutter {
+			display: inline-block;
+			width: 8px;
+			text-align: center;
+			color: rgb(60, 60, 60);
+			user-select: none;
+		}
+		.line-gutter.executable { color: rgb(20, 236, 155); }
+
+		/* Diff hide-unchanged toggle */
+		.diff-toggle {
+			font-family: Menlo, monospace;
+			font-size: 12px;
+			background: transparent;
+			color: rgb(128, 128, 128);
+			border: 1px solid rgb(80, 80, 80);
+			padding: 2px 8px;
+			cursor: pointer;
+			margin-left: 10px;
+		}
+		.diff-toggle.active { color: rgb(200, 200, 200); border-color: rgb(128, 200, 128); }
+		.diff-hidden-msg { color: rgb(80, 80, 80); padding: 4px 0; font-size: 12px; }
 	</style>
 </head>
 <body>
@@ -181,8 +213,8 @@ const indexTemplate = `<!DOCTYPE html>
 		</div>
 		<div class="tab-bar">
 			<button class="tab-btn active" data-tab="coverage" onclick="switchTab('coverage')">coverage</button>
-			<button class="tab-btn" data-tab="diff" onclick="switchTab('diff')">diff</button>
-			<button class="tab-btn" data-tab="scripts" onclick="switchTab('scripts')">scripts</button>
+			<button class="tab-btn{{if not .HasBaseline}} disabled{{end}}" data-tab="diff" onclick="{{if .HasBaseline}}switchTab('diff'){{end}}">diff</button>
+			<button class="tab-btn{{if not .HasScripts}} disabled{{end}}" data-tab="scripts" onclick="{{if .HasScripts}}switchTab('scripts'){{end}}">scripts{{if .HasScripts}}<span class="tab-badge">({{.ScriptCount}})</span>{{end}}</button>
 		</div>
 		<div id="legend">
 			<span class="cov0">not covered</span>
@@ -220,6 +252,7 @@ const indexTemplate = `<!DOCTYPE html>
 			<div class="section-header" style="display:flex;justify-content:space-between;align-items:center;">
 				<span>package diffs</span>
 				<span style="font-size:12px;">
+					<button class="diff-toggle active" id="hide-unchanged" onclick="toggleHideUnchanged()">hide unchanged</button>
 					sort:
 					<button class="tab-btn" id="sort-delta" style="padding:4px 8px;font-size:12px;" onclick="setDiffSort('delta')">|delta|</button>
 					<button class="tab-btn" id="sort-name" style="padding:4px 8px;font-size:12px;" onclick="setDiffSort('name')">name</button>
@@ -309,6 +342,7 @@ const indexTemplate = `<!DOCTYPE html>
 		// Diff
 		var diffData = null;
 		var diffSort = 'delta';
+		var hideUnchanged = true;
 
 		function loadDiff() {
 			fetch('/api/diff?detail=full')
@@ -343,15 +377,27 @@ const indexTemplate = `<!DOCTYPE html>
 			if (diffData) renderDiffPackages();
 		}
 
+		function toggleHideUnchanged() {
+			hideUnchanged = !hideUnchanged;
+			document.getElementById('hide-unchanged').classList.toggle('active', hideUnchanged);
+			if (diffData) renderDiffPackages();
+		}
+
 		function renderDiffPackages() {
-			var list = (diffData.packages || []).slice();
+			var all = (diffData.packages || []).slice();
+			var list = all;
+			var hiddenCount = 0;
+			if (hideUnchanged) {
+				list = all.filter(function(pd) { return Math.abs(pd.Delta) > 1e-9; });
+				hiddenCount = all.length - list.length;
+			}
 			if (diffSort === 'name') {
 				list.sort(function(a, b) { return a.ImportPath < b.ImportPath ? -1 : 1; });
 			} else {
 				list.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
 			}
 			var c = document.getElementById('diff-packages-list');
-			if (list.length === 0) {
+			if (list.length === 0 && hiddenCount === 0) {
 				c.innerHTML = '<div class="empty-msg">no diffs</div>';
 				return;
 			}
@@ -380,6 +426,9 @@ const indexTemplate = `<!DOCTYPE html>
 				}
 				html += '</div>';
 			});
+			if (hiddenCount > 0) {
+				html += '<div class="diff-hidden-msg">' + hiddenCount + ' unchanged package' + (hiddenCount !== 1 ? 's' : '') + ' hidden</div>';
+			}
 			c.innerHTML = html;
 		}
 
@@ -429,7 +478,8 @@ const indexTemplate = `<!DOCTYPE html>
 						var cls = 'line-' + ln.kind;
 						var num = String(ln.number).padStart(4, ' ');
 						var text = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-						html += '<span class="line-num">' + num + '</span>  <span class="' + cls + '">' + text + '</span>';
+						var gutter = ln.executed ? '<span class="line-gutter executable">&#x25cf;</span>' : '<span class="line-gutter"> </span>';
+						html += '<span class="line-num">' + num + '</span> ' + gutter + ' <span class="' + cls + '">' + text + '</span>';
 						if (ln.coverage && ln.coverage.length > 0) {
 							html += '  <span class="cov-badge" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display===\'none\'?\'inline\':\'none\'">' + ln.coverage.length + ' pkg' + (ln.coverage.length > 1 ? 's' : '') + '</span>';
 							html += '<span class="cmd-cov" style="display:none">';

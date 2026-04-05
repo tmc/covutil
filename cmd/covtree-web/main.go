@@ -272,12 +272,19 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"mult": func(a, b float64) float64 { return a * b },
 	}).Parse(indexTemplate))
 
+	state := s.State()
 	data := struct {
-		Title   string
-		Summary any
+		Title       string
+		Summary     any
+		HasBaseline bool
+		HasScripts  bool
+		ScriptCount int
 	}{
-		Title:   s.Title,
-		Summary: s.State().Tree.Summary(),
+		Title:       s.Title,
+		Summary:     state.Tree.Summary(),
+		HasBaseline: state.Baseline != nil,
+		HasScripts:  state.Scripts != nil && len(state.Scripts) > 0,
+		ScriptCount: len(state.Scripts),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
