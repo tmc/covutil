@@ -212,6 +212,16 @@ const indexTemplate = `<!DOCTYPE html>
 			margin-right: 1ch;
 			user-select: none;
 		}
+		.src-view .src-count {
+			color: rgb(80, 80, 80);
+			display: inline-block;
+			width: 5ch;
+			text-align: right;
+			margin-right: 1ch;
+			user-select: none;
+			font-size: 11px;
+		}
+		.src-view .src-count.has-count { color: rgb(128, 180, 128); }
 		.src-cov { color: rgb(20, 236, 155); }
 		.src-uncov { color: rgb(192, 0, 0); }
 		.src-nodata { color: rgb(128, 128, 128); }
@@ -400,8 +410,7 @@ const indexTemplate = `<!DOCTYPE html>
 		function renderSource(data) {
 			var lines = data.source.split('\n');
 			var blocks = data.blocks || [];
-			// Build a map: line → [{startCol, endCol, count}]
-			// For simplicity, track per-line coverage as max count of any block touching that line.
+			// Build per-line coverage: max count of any block touching that line.
 			var lineCov = {};
 			blocks.forEach(function(b) {
 				for (var ln = b.start_line; ln <= b.end_line; ln++) {
@@ -415,10 +424,14 @@ const indexTemplate = `<!DOCTYPE html>
 				var num = i + 1;
 				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 				var cls = 'src-nodata';
+				var countStr = '     ';
+				var countCls = 'src-count';
 				if (lineCov[num] !== undefined) {
 					cls = lineCov[num] > 0 ? 'src-cov' : 'src-uncov';
+					countStr = String(lineCov[num]).padStart(5, ' ');
+					countCls = 'src-count has-count';
 				}
-				html += '<div class="src-line"><span class="src-num">' + num + '</span><span class="' + cls + '">' + escaped + '</span></div>';
+				html += '<div class="src-line"><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
 			});
 			html += '</div>';
 			return html;
