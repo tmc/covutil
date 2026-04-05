@@ -191,6 +191,31 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 		.line-gutter.executable { color: rgb(20, 236, 155); }
 
+		/* Source view */
+		.src-view {
+			background: rgb(10, 10, 10);
+			padding: 8px;
+			font-size: 12px;
+			line-height: 1.5;
+			overflow-x: auto;
+			border-left: 2px solid rgb(40, 40, 40);
+			margin: 2px 0 4px 20px;
+			max-height: 500px;
+			overflow-y: auto;
+		}
+		.src-view .src-line { white-space: pre; }
+		.src-view .src-num {
+			color: rgb(80, 80, 80);
+			display: inline-block;
+			width: 4ch;
+			text-align: right;
+			margin-right: 1ch;
+			user-select: none;
+		}
+		.src-cov { color: rgb(20, 236, 155); }
+		.src-uncov { color: rgb(192, 0, 0); }
+		.src-nodata { color: rgb(128, 128, 128); }
+
 		/* Diff hide-unchanged toggle */
 		.diff-toggle {
 			font-family: Menlo, monospace;
@@ -322,10 +347,14 @@ const indexTemplate = `<!DOCTYPE html>
 							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 						if (pkg.Functions && pkg.Functions.length > 0) {
 							pkg.Functions.forEach(function(fn) {
-								html += '<div class="fn-row">' +
+								var srcId = 'src_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
+								var clickSrc = hasSource && fn.File ? ' onclick="toggleSource(\'' + encodeURIComponent(fn.File) + '\',\'' + srcId + '\')"' : '';
+								var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
+								html += '<div class="fn-row" style="' + cursor + '"' + clickSrc + '>' +
 									'<span class="fn-name">' + fn.Name + '</span>' +
 									'<span class="fn-cov ' + covClass(fn.CoverageRate) + '">' + pct(fn.CoverageRate) + '</span>' +
-									'</div>';
+									'</div>' +
+									'<div id="' + srcId + '" style="display:none"></div>';
 							});
 						}
 						html += '</div>';
@@ -334,9 +363,65 @@ const indexTemplate = `<!DOCTYPE html>
 				});
 		}
 
+		var hasSource = {{.HasSource}};
+		var sourceCache = {};
+
 		function togglePkg(id) {
 			var el = document.getElementById('fns-' + id);
 			el.style.display = el.style.display === 'none' ? '' : 'none';
+		}
+
+		function toggleSource(file, containerId) {
+			var el = document.getElementById(containerId);
+			if (el.style.display !== 'none') {
+				el.style.display = 'none';
+				return;
+			}
+			file = decodeURIComponent(file);
+			if (sourceCache[file]) {
+				el.innerHTML = renderSource(sourceCache[file]);
+				el.style.display = '';
+				return;
+			}
+			el.innerHTML = '<div class="src-view src-nodata">loading...</div>';
+			el.style.display = '';
+			fetch('/api/source?file=' + encodeURIComponent(file))
+				.then(function(r) { return r.json(); })
+				.then(function(data) {
+					if (data.error) {
+						el.innerHTML = '<div class="src-view src-nodata">' + data.error + '</div>';
+						return;
+					}
+					sourceCache[file] = data;
+					el.innerHTML = renderSource(data);
+				});
+		}
+
+		function renderSource(data) {
+			var lines = data.source.split('\n');
+			var blocks = data.blocks || [];
+			// Build a map: line → [{startCol, endCol, count}]
+			// For simplicity, track per-line coverage as max count of any block touching that line.
+			var lineCov = {};
+			blocks.forEach(function(b) {
+				for (var ln = b.start_line; ln <= b.end_line; ln++) {
+					if (lineCov[ln] === undefined || b.count > lineCov[ln]) {
+						lineCov[ln] = b.count;
+					}
+				}
+			});
+			var html = '<div class="src-view">';
+			lines.forEach(function(line, i) {
+				var num = i + 1;
+				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+				var cls = 'src-nodata';
+				if (lineCov[num] !== undefined) {
+					cls = lineCov[num] > 0 ? 'src-cov' : 'src-uncov';
+				}
+				html += '<div class="src-line"><span class="src-num">' + num + '</span><span class="' + cls + '">' + escaped + '</span></div>';
+			});
+			html += '</div>';
+			return html;
 		}
 
 		// Diff

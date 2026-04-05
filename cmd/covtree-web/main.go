@@ -60,6 +60,7 @@ var (
 	baselineDir = flag.String("baseline", "", "baseline coverage directory for diff view")
 	scriptsGlob    = flag.String("scripts", "", "glob pattern for scripttest txtar files")
 	scriptCovDir   = flag.String("script-coverage", "", "directory with per-script coverage subdirs")
+	srcDir      = flag.String("src", ".", "source directory for source-level coverage view")
 	httpAddr    = flag.String("http", ":8080", "HTTP server address")
 	title       = flag.String("title", "Coverage Report", "custom title for the web interface")
 	openBrowser = flag.Bool("open", false, "open browser automatically after starting server")
@@ -146,10 +147,18 @@ func main() {
 		log.Printf("loaded %d scripts", len(scriptMap))
 	}
 
+	// Detect module path from go.mod in source directory for source view.
+	modPath := detectModulePath(*srcDir)
+	if modPath != "" {
+		log.Printf("source view enabled: module %s at %s", modPath, *srcDir)
+	}
+
 	// Create web server
 	server := &WebServer{
-		Title:    *title,
-		HTTPAddr: *httpAddr,
+		Title:      *title,
+		HTTPAddr:   *httpAddr,
+		SrcDir:     *srcDir,
+		ModulePath: modPath,
 	}
 	server.state.Store(&ServerState{
 		Tree:     tree,
@@ -242,9 +251,11 @@ type ServerState struct {
 
 // WebServer handles HTTP requests for coverage data visualization
 type WebServer struct {
-	state    atomic.Pointer[ServerState]
-	Title    string
-	HTTPAddr string
+	state      atomic.Pointer[ServerState]
+	Title      string
+	HTTPAddr   string
+	SrcDir     string // source directory for source-level coverage view
+	ModulePath string // module path from go.mod (empty disables source view)
 }
 
 // State returns the current server state snapshot.
@@ -258,6 +269,7 @@ func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/package/", s.handleAPIPackage)
 	mux.HandleFunc("/api/diff", s.handleAPIDiff)
 	mux.HandleFunc("/api/scripts", s.handleAPIScripts)
+	mux.HandleFunc("/api/source", s.handleAPISource)
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
 	mux.HandleFunc("/favicon.ico", s.handleFavicon)
 }
@@ -279,12 +291,14 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		HasBaseline bool
 		HasScripts  bool
 		ScriptCount int
+		HasSource   bool
 	}{
 		Title:       s.Title,
 		Summary:     state.Tree.Summary(),
 		HasBaseline: state.Baseline != nil,
 		HasScripts:  state.Scripts != nil && len(state.Scripts) > 0,
 		ScriptCount: len(state.Scripts),
+		HasSource:   s.ModulePath != "",
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -407,6 +421,96 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	json.NewEncoder(w).Encode(list)
+}
+
+func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if s.ModulePath == "" {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": "source view unavailable (no go.mod found in -src directory)",
+		})
+		return
+	}
+
+	file := r.URL.Query().Get("file")
+	if file == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		return
+	}
+
+	// Strip module path prefix to get relative path.
+	relPath := file
+	if strings.HasPrefix(file, s.ModulePath+"/") {
+		relPath = strings.TrimPrefix(file, s.ModulePath+"/")
+	}
+
+	// Guard against path traversal.
+	absDir, _ := filepath.Abs(s.SrcDir)
+	absPath := filepath.Join(absDir, filepath.FromSlash(relPath))
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "path outside source directory"})
+		return
+	}
+
+	src, err := os.ReadFile(absPath)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
+		return
+	}
+
+	// Collect coverage blocks for this file from all packages.
+	state := s.State()
+	type block struct {
+		StartLine uint32 `json:"start_line"`
+		StartCol  uint32 `json:"start_col"`
+		EndLine   uint32 `json:"end_line"`
+		EndCol    uint32 `json:"end_col"`
+		Count     uint32 `json:"count"`
+	}
+	var blocks []block
+	for _, pkg := range state.Tree.Packages {
+		for _, fn := range pkg.Functions {
+			if fn.File != file {
+				continue
+			}
+			for _, u := range fn.Units {
+				blocks = append(blocks, block{
+					StartLine: u.StartLine,
+					StartCol:  u.StartCol,
+					EndLine:   u.EndLine,
+					EndCol:    u.EndCol,
+					Count:     u.Count,
+				})
+			}
+		}
+	}
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"file":   file,
+		"source": string(src),
+		"blocks": blocks,
+	})
+}
+
+// detectModulePath reads go.mod from dir and returns the module path.
+func detectModulePath(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "module ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "module "))
+		}
+	}
+	return ""
 }
 
 func (s *WebServer) handleFavicon(w http.ResponseWriter, r *http.Request) {
