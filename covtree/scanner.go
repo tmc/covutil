@@ -43,33 +43,21 @@ func ScanForCoverageDirectories(root string) ([]string, error) {
 	return coverageDirs, err
 }
 
-// containsCoverageFiles checks if a directory contains Go coverage files
-// (covmeta.* and covcounters.* files). Both file types must be present
-// for a directory to be considered a valid coverage directory.
+// containsCoverageFiles checks if a directory contains Go coverage files.
+// A directory is valid if it contains covmeta.* files. Counter files
+// (covcounters.*) are optional — synthetic coverage pods may have
+// metadata only, with execution counts embedded in the meta structure.
 func containsCoverageFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
 
-	hasMetaFile := false
-	hasCounterFile := false
-
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-
-		name := entry.Name()
-		if strings.HasPrefix(name, "covmeta.") {
-			hasMetaFile = true
-		}
-		if strings.HasPrefix(name, "covcounters.") {
-			hasCounterFile = true
-		}
-
-		// Need both meta and counter files to be a valid coverage directory
-		if hasMetaFile && hasCounterFile {
+		if strings.HasPrefix(entry.Name(), "covmeta.") {
 			return true
 		}
 	}
