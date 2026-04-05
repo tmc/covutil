@@ -1,0 +1,16 @@
+# Smoke test for covtree
+
+# Test basic help output
+exec covtree -help
+stderr 'Usage'
+
+# Test percent command with real data
+exec covtree percent -i=$COVERDIR
+stdout '%'
+
+# Test func output
+exec covtree func -i=$COVERDIR
+stdout 'github.com'
+
+-- expected.txt --
+This file verifies output format.

@@ -1,0 +1,24 @@
+{{/* Coverage report template */}}
+<!DOCTYPE html>
+<html>
+<head><title>{{.Title}}</title></head>
+<body>
+  <h1>{{.Title}}</h1>
+  {{range .Packages}}
+  <div class="package">
+    <h2>{{.ImportPath}}</h2>
+    <p>Coverage: {{printf "%.1f%%" .Rate}}</p>
+    {{if .Functions}}
+    <ul>
+      {{range .Functions}}
+      <li>{{.Name}}: {{printf "%.1f%%" .Rate}}</li>
+      {{end}}
+    </ul>
+    {{end}}
+  </div>
+  {{end}}
+  {{if not .Packages}}
+  <p>No coverage data available.</p>
+  {{end}}
+</body>
+</html>
