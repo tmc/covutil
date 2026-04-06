@@ -655,6 +655,120 @@ const indexTemplate = `<!DOCTYPE html>
 			c.innerHTML = html;
 		}
 
+		var diffSourceCache = {};
+
+		function toggleDiffSource(file, containerId, scrollLine) {
+			var el = document.getElementById(containerId);
+			if (el.style.display !== 'none') {
+				el.style.display = 'none';
+				return;
+			}
+			file = decodeURIComponent(file);
+			function scrollToLine() {
+				if (scrollLine > 0) {
+					var target = el.querySelector('[data-line="' + scrollLine + '"]');
+					if (target) target.scrollIntoView({block: 'center', behavior: 'smooth'});
+				}
+			}
+			if (diffSourceCache[file]) {
+				el.innerHTML = renderDiffSource(diffSourceCache[file]);
+				el.style.display = '';
+				scrollToLine();
+				return;
+			}
+			el.innerHTML = '<div class="src-view src-nodata">loading...</div>';
+			el.style.display = '';
+			fetch('/api/diff/source?file=' + encodeURIComponent(file))
+				.then(function(r) {
+					if (!r.ok) throw new Error('failed to load diff source (HTTP ' + r.status + ')');
+					return r.json();
+				})
+				.then(function(data) {
+					if (data.error) {
+						el.innerHTML = '<div class="src-view src-nodata">' + data.error + '</div>';
+						return;
+					}
+					diffSourceCache[file] = data;
+					el.innerHTML = renderDiffSource(data);
+					scrollToLine();
+				})
+				.catch(function(err) {
+					el.innerHTML = '<div class="src-view error-msg">' + err.message + '</div>';
+				});
+		}
+
+		function renderDiffSource(data) {
+			var lines = data.source.split('\n');
+			var baseBlocks = data.baseline_blocks || [];
+			var currBlocks = data.current_blocks || [];
+
+			// Build per-line coverage for baseline and current.
+			var baseCov = {};
+			var currCov = {};
+			baseBlocks.forEach(function(b) {
+				for (var ln = b.start_line; ln <= b.end_line; ln++) {
+					if (baseCov[ln] === undefined || b.count > baseCov[ln]) {
+						baseCov[ln] = b.count;
+					}
+				}
+			});
+			currBlocks.forEach(function(b) {
+				for (var ln = b.start_line; ln <= b.end_line; ln++) {
+					if (currCov[ln] === undefined || b.count > currCov[ln]) {
+						currCov[ln] = b.count;
+					}
+				}
+			});
+
+			var html = '<div class="src-view">';
+			lines.forEach(function(line, i) {
+				var num = i + 1;
+				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+				var bv = baseCov[num];
+				var cv = currCov[num];
+				var hasBase = bv !== undefined;
+				var hasCurr = cv !== undefined;
+				var cls = 'src-nodata';
+				var prefix = ' ';
+				var countStr = '     ';
+				var countCls = 'src-count';
+				var title = '';
+
+				if (hasBase || hasCurr) {
+					var b = hasBase ? bv : 0;
+					var c = hasCurr ? cv : 0;
+					if (b === 0 && c > 0) {
+						cls = 'src-new';
+						prefix = '+';
+						title = 'newly covered: 0\u2192' + c;
+					} else if (b > 0 && c === 0) {
+						cls = 'src-lost';
+						prefix = '-';
+						title = 'lost coverage: ' + b + '\u21920';
+					} else if (b > 0 && c > 0) {
+						cls = 'src-kept';
+						prefix = ' ';
+						title = 'still covered: ' + b + '\u2192' + c;
+					} else {
+						cls = 'src-kept-uncov';
+						prefix = ' ';
+						title = 'still uncovered';
+					}
+					var changed = b !== c;
+					countStr = String(b).padStart(2, ' ') + '\u2192' + String(c).padStart(2, ' ');
+					countCls = 'src-count' + (changed ? ' diff-changed' : '');
+				}
+
+				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
+				html += '<div class="src-line" data-line="' + num + '"' + titleAttr + '>' +
+					'<span class="src-num">' + num + '</span>' +
+					'<span class="' + countCls + '">' + countStr + '</span>' +
+					'<span class="' + cls + '">' + prefix + ' ' + escaped + '</span></div>';
+			});
+			html += '</div>';
+			return html;
+		}
+
 		// Scripts
 		function loadScriptsList() {
 			var c = document.getElementById('scripts-list');

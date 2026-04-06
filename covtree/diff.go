@@ -27,6 +27,7 @@ type PackageDiff struct {
 // FunctionDiff holds diff information for a single function.
 type FunctionDiff struct {
 	Name         string  `json:"Name"`
+	File         string  `json:"File,omitempty"`
 	BaselineRate float64 `json:"BaselineRate"`
 	CurrentRate  float64 `json:"CurrentRate"`
 	Delta        float64 `json:"Delta"`
@@ -167,9 +168,15 @@ func diffFunctions(bPkg, cPkg *PackageNode) []*FunctionDiff {
 		fd := &FunctionDiff{Name: name}
 		if bf, ok := bFuncs[name]; ok {
 			fd.BaselineRate = bf.CoverageRate
+			if fd.File == "" {
+				fd.File = bf.File
+			}
 		}
 		if cf, ok := cFuncs[name]; ok {
 			fd.CurrentRate = cf.CoverageRate
+			if fd.File == "" {
+				fd.File = cf.File
+			}
 		}
 		fd.Delta = fd.CurrentRate - fd.BaselineRate
 		diffs = append(diffs, fd)

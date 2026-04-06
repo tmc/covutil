@@ -270,6 +270,7 @@ func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/diff", s.handleAPIDiff)
 	mux.HandleFunc("/api/scripts", s.handleAPIScripts)
 	mux.HandleFunc("/api/source", s.handleAPISource)
+	mux.HandleFunc("/api/diff/source", s.handleAPIDiffSource)
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
 	mux.HandleFunc("/favicon.ico", s.handleFavicon)
 }
@@ -495,6 +496,93 @@ func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
 		"file":   file,
 		"source": string(src),
 		"blocks": blocks,
+	})
+}
+
+func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	state := s.State()
+	if state.Baseline == nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": "no baseline configured; use -baseline flag",
+		})
+		return
+	}
+
+	if s.ModulePath == "" {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error": "source view unavailable (no go.mod found in -src directory)",
+		})
+		return
+	}
+
+	file := r.URL.Query().Get("file")
+	if file == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		return
+	}
+
+	// Strip module path prefix to get relative path.
+	relPath := file
+	if strings.HasPrefix(file, s.ModulePath+"/") {
+		relPath = strings.TrimPrefix(file, s.ModulePath+"/")
+	}
+
+	// Guard against path traversal.
+	absDir, _ := filepath.Abs(s.SrcDir)
+	absPath := filepath.Join(absDir, filepath.FromSlash(relPath))
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"error": "path outside source directory"})
+		return
+	}
+
+	src, err := os.ReadFile(absPath)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
+		return
+	}
+
+	type block struct {
+		StartLine uint32 `json:"start_line"`
+		StartCol  uint32 `json:"start_col"`
+		EndLine   uint32 `json:"end_line"`
+		EndCol    uint32 `json:"end_col"`
+		Count     uint32 `json:"count"`
+	}
+
+	collectBlocks := func(tree *covtree.CoverageTree) []block {
+		var blocks []block
+		for _, pkg := range tree.Packages {
+			for _, fn := range pkg.Functions {
+				if fn.File != file {
+					continue
+				}
+				for _, u := range fn.Units {
+					blocks = append(blocks, block{
+						StartLine: u.StartLine,
+						StartCol:  u.StartCol,
+						EndLine:   u.EndLine,
+						EndCol:    u.EndCol,
+						Count:     u.Count,
+					})
+				}
+			}
+		}
+		return blocks
+	}
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"file":            file,
+		"source":          string(src),
+		"baseline_blocks": collectBlocks(state.Baseline),
+		"current_blocks":  collectBlocks(state.Tree),
 	})
 }
 
