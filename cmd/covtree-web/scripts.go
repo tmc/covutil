@@ -104,7 +104,7 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 		if err != nil {
 			return nil, err
 		}
-		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		name := filepath.Base(path)
 		info := &ScriptInfo{
 			Name:  name,
 			Lines: parseScriptLines(data),
