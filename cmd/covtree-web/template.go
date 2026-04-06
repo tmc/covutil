@@ -226,6 +226,7 @@ const indexTemplate = `<!DOCTYPE html>
 			overflow-y: auto;
 		}
 		.src-view .src-line { white-space: pre; }
+		.src-view .src-line:hover { background: rgba(255, 255, 255, 0.05); }
 		.src-view .src-num {
 			color: rgb(80, 80, 80);
 			display: inline-block;
@@ -473,12 +474,16 @@ const indexTemplate = `<!DOCTYPE html>
 			var lines = data.source.split('\n');
 			var blocks = data.blocks || [];
 			// Build per-line coverage: max count of any block touching that line.
+			// Also track which blocks touch each line for hover info.
 			var lineCov = {};
+			var lineBlocks = {};
 			blocks.forEach(function(b) {
 				for (var ln = b.start_line; ln <= b.end_line; ln++) {
 					if (lineCov[ln] === undefined || b.count > lineCov[ln]) {
 						lineCov[ln] = b.count;
 					}
+					if (!lineBlocks[ln]) lineBlocks[ln] = [];
+					lineBlocks[ln].push(b);
 				}
 			});
 			var html = '<div class="src-view">';
@@ -488,12 +493,23 @@ const indexTemplate = `<!DOCTYPE html>
 				var cls = 'src-nodata';
 				var countStr = '     ';
 				var countCls = 'src-count';
+				var title = '';
 				if (lineCov[num] !== undefined) {
 					cls = lineCov[num] > 0 ? 'src-cov' : 'src-uncov';
 					countStr = String(lineCov[num]).padStart(5, ' ');
 					countCls = 'src-count has-count';
+					var blks = lineBlocks[num] || [];
+					if (lineCov[num] === 0) {
+						title = 'not covered (' + blks.length + ' block' + (blks.length !== 1 ? 's' : '') + ')';
+					} else {
+						title = lineCov[num] + ' hit' + (lineCov[num] !== 1 ? 's' : '') + ' (' + blks.length + ' block' + (blks.length !== 1 ? 's' : '') + ')';
+						if (blks.length > 1) {
+							title += ', counts: ' + blks.map(function(b){ return b.count; }).join(', ');
+						}
+					}
 				}
-				html += '<div class="src-line"><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
+				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
+				html += '<div class="src-line"' + titleAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
 			});
 			html += '</div>';
 			return html;
