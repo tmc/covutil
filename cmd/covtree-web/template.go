@@ -296,7 +296,7 @@ const indexTemplate = `<!DOCTYPE html>
 			</div>
 
 			<div class="filter-bar">
-				<input type="text" id="filter" placeholder="pattern" size="30"><button class="filter-clear" id="filter-clear" onclick="clearFilter()" title="clear filter" style="display:none">&times;</button>
+				<input type="text" id="filter" placeholder="pattern" size="30" onkeydown="if(event.key==='Enter')loadPackages()"><button class="filter-clear" id="filter-clear" onclick="clearFilter()" title="clear filter" style="display:none">&times;</button>
 				<input type="number" id="minCov" placeholder="min%" size="5" step="0.1" min="0" max="100">
 				<input type="number" id="maxCov" placeholder="max%" size="5" step="0.1" min="0" max="100">
 				<button onclick="loadPackages()">filter</button>
@@ -409,7 +409,8 @@ const indexTemplate = `<!DOCTYPE html>
 							var seenFiles = {};
 							pkg.Functions.forEach(function(fn) {
 								var srcId = 'src_' + id + '_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
-								var clickSrc = hasSource && fn.File ? ' onclick="toggleSource(\'' + encodeURIComponent(fn.File) + '\',\'' + srcId + '\')"' : '';
+								var startLine = (fn.Units && fn.Units.length > 0) ? fn.Units[0].StartLine : 0;
+								var clickSrc = hasSource && fn.File ? ' onclick="toggleSource(\'' + encodeURIComponent(fn.File) + '\',\'' + srcId + '\',' + startLine + ')"' : '';
 								var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
 								html += '<div class="fn-row" style="' + cursor + '"' + clickSrc + '>' +
 									'<span class="fn-name">' + fn.Name + '</span>' +
@@ -438,16 +439,23 @@ const indexTemplate = `<!DOCTYPE html>
 			el.style.display = el.style.display === 'none' ? '' : 'none';
 		}
 
-		function toggleSource(file, containerId) {
+		function toggleSource(file, containerId, scrollLine) {
 			var el = document.getElementById(containerId);
 			if (el.style.display !== 'none') {
 				el.style.display = 'none';
 				return;
 			}
 			file = decodeURIComponent(file);
+			function scrollToLine() {
+				if (scrollLine > 0) {
+					var target = el.querySelector('[data-line="' + scrollLine + '"]');
+					if (target) target.scrollIntoView({block: 'center', behavior: 'smooth'});
+				}
+			}
 			if (sourceCache[file]) {
 				el.innerHTML = renderSource(sourceCache[file]);
 				el.style.display = '';
+				scrollToLine();
 				return;
 			}
 			el.innerHTML = '<div class="src-view src-nodata">loading...</div>';
@@ -464,6 +472,7 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 					sourceCache[file] = data;
 					el.innerHTML = renderSource(data);
+					scrollToLine();
 				})
 				.catch(function(err) {
 					el.innerHTML = '<div class="src-view error-msg">' + err.message + '</div>';
@@ -509,7 +518,7 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 				}
 				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
-				html += '<div class="src-line"' + titleAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
+				html += '<div class="src-line" data-line="' + num + '"' + titleAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
 			});
 			html += '</div>';
 			return html;
@@ -666,7 +675,7 @@ const indexTemplate = `<!DOCTYPE html>
 								p.replace(/'/g, "\\'") + '\';loadPackages();return false;">' + p + '</a>';
 						});
 					} else {
-						pkgHtml = '<span class="cov-none">no coverage correlation</span>';
+						pkgHtml = '<span class="cov-none">no coverage data (use -script-coverage to link per-script coverage directories)</span>';
 					}
 					document.getElementById('script-detail-packages').innerHTML = pkgHtml;
 					var container = document.getElementById('script-detail-lines');
