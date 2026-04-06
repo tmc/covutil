@@ -404,15 +404,20 @@ const indexTemplate = `<!DOCTYPE html>
 							'</span></div>' +
 							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 						if (pkg.Functions && pkg.Functions.length > 0) {
+							// Group functions by file so we emit one source div per file.
+							var seenFiles = {};
 							pkg.Functions.forEach(function(fn) {
-								var srcId = 'src_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
+								var srcId = 'src_' + id + '_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
 								var clickSrc = hasSource && fn.File ? ' onclick="toggleSource(\'' + encodeURIComponent(fn.File) + '\',\'' + srcId + '\')"' : '';
 								var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
 								html += '<div class="fn-row" style="' + cursor + '"' + clickSrc + '>' +
 									'<span class="fn-name">' + fn.Name + '</span>' +
 									'<span class="fn-cov ' + covClass(fn.CoverageRate) + '">' + pct(fn.CoverageRate) + '</span>' +
-									'</div>' +
-									'<div id="' + srcId + '" style="display:none"></div>';
+									'</div>';
+								if (fn.File && !seenFiles[fn.File]) {
+									html += '<div id="' + srcId + '" style="display:none"></div>';
+									seenFiles[fn.File] = true;
+								}
 							});
 						}
 						html += '</div>';
