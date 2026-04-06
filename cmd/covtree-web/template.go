@@ -113,6 +113,10 @@ const indexTemplate = `<!DOCTYPE html>
 			border-bottom: 1px solid rgb(40, 40, 40);
 		}
 		.pkg-row:hover { background: rgb(20, 20, 20); }
+		.pkg-row.focused, .fn-row.focused {
+			outline: 1px solid rgb(128, 200, 128);
+			outline-offset: -1px;
+		}
 		.pkg-name { color: rgb(200, 200, 200); }
 		.pkg-cov { min-width: 160px; text-align: right; }
 
@@ -248,6 +252,11 @@ const indexTemplate = `<!DOCTYPE html>
 		.src-cov { color: rgb(20, 236, 155); }
 		.src-uncov { color: rgb(192, 0, 0); }
 		.src-nodata { color: rgb(128, 128, 128); }
+		.src-new { color: rgb(80, 200, 255); }
+		.src-lost { color: rgb(255, 120, 80); }
+		.src-kept { color: rgb(60, 140, 80); }
+		.src-kept-uncov { color: rgb(140, 50, 50); }
+		.src-view .src-count.diff-changed { color: rgb(200, 200, 200); }
 
 		/* Diff hide-unchanged toggle */
 		.diff-toggle {
@@ -352,6 +361,12 @@ const indexTemplate = `<!DOCTYPE html>
 			if (d > 0) return 'delta-pos';
 			if (d < 0) return 'delta-neg';
 			return 'delta-zero';
+		}
+
+		function deltaPrefix(d) {
+			if (d > 0) return '\u2191';
+			if (d < 0) return '\u2193';
+			return '\u2192';
 		}
 
 		function pct(v) { return (v * 100).toFixed(1) + '%'; }
@@ -546,6 +561,12 @@ const indexTemplate = `<!DOCTYPE html>
 					if (!data) return;
 					diffData = data;
 					var s = data.summary;
+					// Update diff tab badge with delta.
+					var diffBtn = document.querySelector('[data-tab="diff"]');
+					if (diffBtn) {
+						var sign = s.Delta > 0 ? '+' : '';
+						diffBtn.innerHTML = 'diff <span class="tab-badge">(' + sign + pct(s.Delta) + ')</span>';
+					}
 					document.getElementById('diff-summary-bar').innerHTML =
 						'<div class="diff-summary">' +
 						'<div class="diff-stat"><div class="label">baseline</div><div class="value">' + pct(s.BaselineCoverage) + '</div></div>' +
@@ -572,6 +593,7 @@ const indexTemplate = `<!DOCTYPE html>
 		function toggleHideUnchanged() {
 			hideUnchanged = !hideUnchanged;
 			document.getElementById('hide-unchanged').classList.toggle('active', hideUnchanged);
+			updateURL();
 			if (diffData) renderDiffPackages();
 		}
 
@@ -599,19 +621,28 @@ const indexTemplate = `<!DOCTYPE html>
 				html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
 					'<span class="pkg-name">' + pd.ImportPath + '</span>' +
 					'<span class="pkg-cov"><span class="' + deltaClass(pd.Delta) + '">' +
-					(pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
+					deltaPrefix(pd.Delta) + ' ' + (pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
 					'<span class="cov-none">' + pct(pd.BaselineRate) + ' &rarr; ' + pct(pd.CurrentRate) + '</span>' +
 					'</span></div>' +
 					'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 				if (pd.Functions && pd.Functions.length > 0) {
 					pd.Functions.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
+					var seenDiffFiles = {};
 					pd.Functions.forEach(function(fn) {
-						html += '<div class="fn-row">' +
+						var dsrcId = 'dsrc_' + id + '_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
+						var startLine = 0;
+						var clickDSrc = hasSource && fn.File ? ' onclick="toggleDiffSource(\'' + encodeURIComponent(fn.File) + '\',\'' + dsrcId + '\',' + startLine + ')"' : '';
+						var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
+						html += '<div class="fn-row" style="' + cursor + '"' + clickDSrc + '>' +
 							'<span class="fn-name">' + fn.Name + '</span>' +
 							'<span class="fn-cov">' +
-							'<span class="' + deltaClass(fn.Delta) + '">' + (fn.Delta > 0 ? '+' : '') + pct(fn.Delta) + '</span>' +
+							'<span class="' + deltaClass(fn.Delta) + '">' + deltaPrefix(fn.Delta) + ' ' + (fn.Delta > 0 ? '+' : '') + pct(fn.Delta) + '</span>' +
 							' <span class="cov-none">' + pct(fn.BaselineRate) + ' &rarr; ' + pct(fn.CurrentRate) + '</span>' +
 							'</span></div>';
+						if (fn.File && !seenDiffFiles[fn.File]) {
+							html += '<div id="' + dsrcId + '" style="display:none"></div>';
+							seenDiffFiles[fn.File] = true;
+						}
 					});
 				} else {
 					html += '<div class="fn-row"><span class="fn-name cov-none">no functions</span></div>';
@@ -718,6 +749,7 @@ const indexTemplate = `<!DOCTYPE html>
 			var filter = document.getElementById('filter').value;
 			if (filter) params.set('filter', filter);
 			if (diffSort !== 'delta') params.set('sort', diffSort);
+			if (hideUnchanged) params.set('hide', '1');
 			var qs = params.toString();
 			var url = window.location.pathname + (qs ? '?' + qs : '');
 			history.replaceState(null, '', url);
@@ -733,6 +765,13 @@ const indexTemplate = `<!DOCTYPE html>
 				updateFilterClear();
 			}
 			if (sort) diffSort = sort;
+			var hide = params.get('hide');
+			if (hide === '1') {
+				hideUnchanged = true;
+			} else if (hide === '0') {
+				hideUnchanged = false;
+			}
+			document.getElementById('hide-unchanged').classList.toggle('active', hideUnchanged);
 			return tab || 'coverage';
 		}
 
@@ -757,6 +796,52 @@ const indexTemplate = `<!DOCTYPE html>
 			if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
 				e.preventDefault();
 				document.getElementById('filter').focus();
+				return;
+			}
+
+			// Keyboard navigation for package/function rows.
+			var ae = document.activeElement;
+			var tag = ae ? ae.tagName.toLowerCase() : '';
+			if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+			var key = e.key;
+			if (key !== 'j' && key !== 'k' && key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Enter' && key !== 'Escape') return;
+
+			// Find visible tab content.
+			var visibleTab = document.querySelector('.tab-content:not([style*="display: none"]):not([style*="display:none"])');
+			if (!visibleTab) return;
+
+			var rows = Array.prototype.slice.call(visibleTab.querySelectorAll('.pkg-row, .fn-row'));
+			if (rows.length === 0) return;
+
+			var focused = visibleTab.querySelector('.pkg-row.focused, .fn-row.focused');
+			var idx = focused ? rows.indexOf(focused) : -1;
+
+			if (key === 'j' || key === 'ArrowDown') {
+				e.preventDefault();
+				var next = idx + 1;
+				if (next >= rows.length) next = rows.length - 1;
+				if (focused) focused.classList.remove('focused');
+				rows[next].classList.add('focused');
+				rows[next].scrollIntoView({block: 'nearest'});
+			} else if (key === 'k' || key === 'ArrowUp') {
+				e.preventDefault();
+				var prev = idx - 1;
+				if (prev < 0) prev = 0;
+				if (focused) focused.classList.remove('focused');
+				rows[prev].classList.add('focused');
+				rows[prev].scrollIntoView({block: 'nearest'});
+			} else if (key === 'Enter' && focused) {
+				e.preventDefault();
+				focused.click();
+			} else if (key === 'Escape' && focused) {
+				e.preventDefault();
+				// If focused on a fn-row, collapse the parent fn-list.
+				if (focused.classList.contains('fn-row')) {
+					var fnList = focused.closest('.fn-list');
+					if (fnList) fnList.style.display = 'none';
+				}
+				focused.classList.remove('focused');
 			}
 		});
 	</script>
