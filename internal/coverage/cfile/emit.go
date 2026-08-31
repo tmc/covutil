@@ -473,8 +473,8 @@ func (s *emitState) VisitFuncs(f encodecounter.CounterVisitorFn) error {
 
 			// We found a function that was executed.
 			nCtrs := sd[i+coverage.NumCtrsOffset].Load()
-			pkgId := sd[i+coverage.PkgIdOffset].Load()
-			funcId := sd[i+coverage.FuncIdOffset].Load()
+			pkgId := sd[i+coverage.PkgIDOffset].Load()
+			funcId := sd[i+coverage.FuncIDOffset].Load()
 			cst := i + coverage.FirstCtrOffset
 			counters := sd[cst : cst+int(nCtrs)]
 

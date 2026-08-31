@@ -383,6 +383,6 @@ func Round4(x int) int {
 // array of uint32's; we then use the offsets below to index into it.
 
 const NumCtrsOffset = 0
-const PkgIdOffset = 1
-const FuncIdOffset = 2
+const PkgIDOffset = 1
+const FuncIDOffset = 2
 const FirstCtrOffset = 3
