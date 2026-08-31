@@ -24,20 +24,42 @@ The canonical data unit is the coverage block, not the source line.
 
 The shared internal model lives in `covtree/attribution`.
 
-## The six levels
+## Projections, not levels
+
+Coverage data is one thing — block edges in the attribution graph. Everything
+the user sees is a projection of those edges. The "levels" below are
+projections at different granularities and through different attributor
+filters; they are not separate kinds of coverage.
 
 ```
-Level  Question
-─────  ──────────────────────────────────────
-  1    What % of my code is covered?
-  2    Which functions are covered?
-  3    Which script command covered what?
-  4    Which blocks were hit, and how do they project onto lines?
-  5    What does the covered source look like?
-  6    Which test covers which block?
+Projection                        What it asks of the edges
+────────────────────────────────  ──────────────────────────────────────
+Package summary  (% covered)       group edges by package
+Function view                      group edges by (package, function)
+Block + line gutter                project edges onto file lines
+Source view                        render the file with line gutter
+Script-command attribution         filter edges by AttributorScriptCommand
+Per-test attribution               filter edges by AttributorTest
 ```
 
-Each level should be usable through three surfaces:
+The first four are summarizations of the same edges; the last two are
+filters. None of them is a "level" above another — they are different
+questions answered against the same store. The numbering below is kept
+for stable reference in shipping CLIs and the web UI, not as a hierarchy.
+
+```
+Number  Question                                 Projection / filter
+──────  ──────────────────────────────────────   ──────────────────────────
+  1     What % of my code is covered?             package summary
+  2     Which functions are covered?              function view
+  3     Which script command covered what?        AttributorScriptCommand filter
+  4     Which blocks hit, and how do they map     block + line gutter
+        onto lines?
+  5     What does the covered source look like?   source view (4 rendered)
+  6     Which test covers which block?            AttributorTest filter
+```
+
+Each numbered projection should be usable through three surfaces:
 - CLI
 - Web
 - Diff
