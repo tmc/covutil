@@ -3,7 +3,6 @@ package covtree
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -564,10 +563,11 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 }
 
 func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map[uint32][]uint32) error {
-	file := openFile(filename)
-	if closer, ok := file.(io.Closer); ok {
-		defer closer.Close()
+	file, err := openFile(filename)
+	if err != nil {
+		return fmt.Errorf("open counter file %s: %w", filename, err)
 	}
+	defer file.Close()
 
 	reader, err := decodecounter.NewCounterDataReader(filename, file)
 	if err != nil {

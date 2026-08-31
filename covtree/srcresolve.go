@@ -1,9 +1,4 @@
-// Package srcresolve maps coverage file paths to filesystem paths.
-//
-// It reads go.mod to determine the module path, then strips that prefix
-// from coverage import paths to produce relative paths within the source
-// directory. Path traversal outside the source directory is rejected.
-package srcresolve
+package covtree
 
 import (
 	"fmt"
@@ -12,7 +7,7 @@ import (
 	"strings"
 )
 
-// Resolver maps coverage file paths to absolute filesystem paths.
+// Resolver maps coverage file paths to filesystem paths.
 type Resolver struct {
 	SrcDir     string
 	ModulePath string
@@ -37,9 +32,6 @@ func NewResolver(srcDir string) (*Resolver, error) {
 }
 
 // Resolve maps a coverage file path to an absolute filesystem path.
-// The coveragePath typically looks like "github.com/tmc/covutil/covtree/diff.go".
-// It strips the module path prefix, converts to a filesystem path, and
-// verifies the result does not escape srcDir.
 func (r *Resolver) Resolve(coveragePath string) (string, error) {
 	relPath := coveragePath
 	if strings.HasPrefix(coveragePath, r.ModulePath+"/") {
@@ -60,7 +52,6 @@ func (r *Resolver) Resolve(coveragePath string) (string, error) {
 	return absPath, nil
 }
 
-// readModulePath reads go.mod from dir and returns the module path.
 func readModulePath(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {

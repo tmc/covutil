@@ -1,4 +1,4 @@
-package srcresolve
+package covtree
 
 import (
 	"os"
@@ -56,34 +56,14 @@ func TestResolve(t *testing.T) {
 	tests := []struct {
 		name         string
 		coveragePath string
-		wantRel      string // expected relative path from srcDir
+		wantRel      string
 		wantErr      string
 	}{
-		{
-			name:         "normal resolution",
-			coveragePath: "example.com/mymod/pkg/foo.go",
-			wantRel:      "pkg/foo.go",
-		},
-		{
-			name:         "nested package",
-			coveragePath: "example.com/mymod/internal/bar/baz.go",
-			wantRel:      "internal/bar/baz.go",
-		},
-		{
-			name:         "module root file",
-			coveragePath: "example.com/mymod/main.go",
-			wantRel:      "main.go",
-		},
-		{
-			name:         "path without module prefix",
-			coveragePath: "other.com/pkg/foo.go",
-			wantRel:      "other.com/pkg/foo.go",
-		},
-		{
-			name:         "path traversal with dotdot",
-			coveragePath: "example.com/mymod/../../../etc/passwd",
-			wantErr:      "path outside source directory",
-		},
+		{"normal resolution", "example.com/mymod/pkg/foo.go", "pkg/foo.go", ""},
+		{"nested package", "example.com/mymod/internal/bar/baz.go", "internal/bar/baz.go", ""},
+		{"module root file", "example.com/mymod/main.go", "main.go", ""},
+		{"path without module prefix", "other.com/pkg/foo.go", "other.com/pkg/foo.go", ""},
+		{"path traversal with dotdot", "example.com/mymod/../../../etc/passwd", "", "path outside source directory"},
 	}
 
 	for _, tt := range tests {
@@ -119,12 +99,10 @@ func TestResolve_PathTraversal(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 
-	// Various traversal attempts.
-	traversals := []string{
+	for _, path := range []string{
 		"example.com/mymod/../../secret",
 		"../../../etc/passwd",
-	}
-	for _, path := range traversals {
+	} {
 		_, err := r.Resolve(path)
 		if err == nil {
 			t.Errorf("Resolve(%q): expected error, got nil", path)

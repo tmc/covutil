@@ -6,23 +6,21 @@ import (
 )
 
 // readFile reads the entire contents of a file.
-// It panics if the file cannot be read.
 // This is used internally for reading coverage metadata and counter files.
-func readFile(filename string) []byte {
+func readFile(filename string) ([]byte, error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return data
+	return data, nil
 }
 
 // openFile opens a file for reading and returns an io.ReadSeeker.
-// It panics if the file cannot be opened.
 // This is used internally for reading coverage data files.
-func openFile(filename string) io.ReadSeeker {
+func openFile(filename string) (io.ReadSeekCloser, error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return file
+	return file, nil
 }
