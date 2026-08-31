@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -73,5 +74,19 @@ func TestFrameworkCleanup(t *testing.T) {
 
 	if err != nil {
 		t.Errorf("Expected no error during cleanup, got %v", err)
+	}
+}
+
+func TestFrameworkRunTestNotImplemented(t *testing.T) {
+	framework := NewFramework(ModeAuto)
+	result, err := framework.RunTest(TestSpec{Name: "unit", Type: TypeUnit})
+	if !errors.Is(err, ErrNotImplemented) {
+		t.Fatalf("RunTest error = %v, want ErrNotImplemented", err)
+	}
+	if result == nil {
+		t.Fatal("RunTest returned nil result")
+	}
+	if result.Success {
+		t.Fatal("RunTest reported success for unimplemented runner")
 	}
 }

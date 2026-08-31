@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/tmc/covutil"
 )
+
+// ErrNotImplemented reports functionality that has not been implemented.
+var ErrNotImplemented = errors.New("not implemented")
 
 // CollectionMode defines how coverage data is collected during integration tests.
 type CollectionMode string
@@ -359,28 +363,23 @@ func (f *Framework) buildEnvironment(spec TestSpec, coverDir string) []string {
 
 // Helper methods for different test types
 func (f *Framework) runUnitTest(spec TestSpec, env []string, result *TestResult) error {
-	// Implementation for unit test execution
-	return fmt.Errorf("unit test execution not implemented")
+	return fmt.Errorf("run unit test: %w", ErrNotImplemented)
 }
 
 func (f *Framework) runIntegrationTest(spec TestSpec, env []string, result *TestResult) error {
-	// Implementation for integration test execution
-	return fmt.Errorf("integration test execution not implemented")
+	return fmt.Errorf("run integration test: %w", ErrNotImplemented)
 }
 
 func (f *Framework) runE2ETest(spec TestSpec, env []string, result *TestResult) error {
-	// Implementation for E2E test execution using the script
-	return fmt.Errorf("E2E test execution not implemented")
+	return fmt.Errorf("run e2e test: %w", ErrNotImplemented)
 }
 
 func (f *Framework) runServiceTest(spec TestSpec, env []string, result *TestResult) error {
-	// Implementation for service test execution
-	return fmt.Errorf("service test execution not implemented")
+	return fmt.Errorf("run service test: %w", ErrNotImplemented)
 }
 
 func (f *Framework) runPerformanceTest(spec TestSpec, env []string, result *TestResult) error {
-	// Implementation for performance test execution
-	return fmt.Errorf("performance test execution not implemented")
+	return fmt.Errorf("run performance test: %w", ErrNotImplemented)
 }
 
 func (f *Framework) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
