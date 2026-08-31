@@ -106,21 +106,3 @@ func (r *Registry) RegisteredTypes() map[string][]string {
 	}
 	return result
 }
-
-// DefaultRegistry is the global parser registry
-var DefaultRegistry = NewRegistry()
-
-// Register is a convenience function to register with the default registry
-func Register(parser Parser) error {
-	return DefaultRegistry.Register(parser)
-}
-
-// Get is a convenience function to get from the default registry
-func Get(nameOrExt string) (Parser, bool) {
-	return DefaultRegistry.Get(nameOrExt)
-}
-
-// List is a convenience function to list from the default registry
-func List() map[string]Parser {
-	return DefaultRegistry.List()
-}

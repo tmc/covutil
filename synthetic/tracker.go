@@ -3,14 +3,42 @@
 package synthetic
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/tmc/covutil"
 )
+
+// ErrNotImplemented reports functionality that has not been implemented.
+var ErrNotImplemented = errors.New("not implemented")
+
+type spanIDKey struct{}
+
+// WithSpanID returns a context carrying spanID for synthetic coverage labels.
+func WithSpanID(ctx context.Context, spanID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, spanIDKey{}, spanID)
+}
+
+// SpanIDFromContext returns the synthetic coverage span id from ctx.
+func SpanIDFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	spanID, ok := ctx.Value(spanIDKey{}).(string)
+	if !ok || spanID == "" {
+		return "", false
+	}
+	return spanID, true
+}
 
 // Tracker defines the interface for tracking coverage of non-Go artifacts
 type Tracker interface {
@@ -39,6 +67,7 @@ type Coverage struct {
 	Commands      map[int]string // line → source text
 	TestName      string
 	Timestamp     time.Time
+	SpanIDs       map[string]bool
 }
 
 // BasicTracker provides a simple implementation of the Tracker interface
@@ -85,6 +114,18 @@ func WithEnabled(enabled bool) Option {
 
 // Track records coverage information for a specific artifact location
 func (t *BasicTracker) Track(artifact, location string, executed bool) {
+	t.TrackContext(context.Background(), artifact, location, executed)
+}
+
+// TrackContext records coverage information for a specific artifact location.
+func (t *BasicTracker) TrackContext(ctx context.Context, artifact, location string, executed bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	spanID, hasSpanID := SpanIDFromContext(ctx)
 	if !t.enabled {
 		return
 	}
@@ -104,6 +145,9 @@ func (t *BasicTracker) Track(artifact, location string, executed bool) {
 	}
 
 	coverage := t.coverages[key]
+	if hasSpanID {
+		addCoverageSpanID(coverage, spanID)
+	}
 
 	// Parse location as line number (simple implementation)
 	var lineNum int
@@ -131,8 +175,12 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 	// Create synthetic package metadata
 	packages := make([]covutil.PackageMeta, 0)
 	counters := make(map[covutil.PkgFuncKey][]uint32)
+	spanIDs := make(map[string]bool)
 
 	for _, coverage := range t.coverages {
+		for spanID := range coverage.SpanIDs {
+			spanIDs[spanID] = true
+		}
 		pkgPath := fmt.Sprintf("synthetic/%s/%s", coverage.TestName, coverage.ArtifactName)
 
 		// Create functions for each command line
@@ -214,6 +262,7 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 	for k, v := range t.labels {
 		labels[k] = v
 	}
+	addSpanLabels(labels, spanIDs)
 
 	// Create the pod
 	pod := &covutil.Pod{
@@ -224,6 +273,29 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 	}
 
 	return pod, nil
+}
+
+func addSpanLabels(labels map[string]string, spanIDs map[string]bool) {
+	switch len(spanIDs) {
+	case 0:
+		return
+	case 1:
+		for spanID := range spanIDs {
+			labels["span_id"] = spanID
+		}
+	default:
+		labels["span_id_count"] = strconv.Itoa(len(spanIDs))
+	}
+}
+
+func addCoverageSpanID(coverage *Coverage, spanID string) {
+	if coverage == nil || spanID == "" {
+		return
+	}
+	if coverage.SpanIDs == nil {
+		coverage.SpanIDs = make(map[string]bool)
+	}
+	coverage.SpanIDs[spanID] = true
 }
 
 // GenerateProfile creates a coverage profile in the specified format
@@ -357,7 +429,5 @@ func (t *BasicTracker) generateTextProfile() ([]byte, error) {
 }
 
 func (t *BasicTracker) generateJSONProfile() ([]byte, error) {
-	// This would implement JSON format generation
-	// For now, return a simple implementation
-	return []byte(`{"format": "json", "note": "JSON format not yet implemented"}`), nil
+	return nil, fmt.Errorf("generate json profile: %w", ErrNotImplemented)
 }

@@ -2,6 +2,7 @@
 package scripttest
 
 import (
+	"context"
 	"regexp"
 	"strings"
 )
@@ -26,10 +27,21 @@ func (p *Parser) Description() string {
 
 // ParseScript analyzes scripttest content and identifies executable lines
 func (p *Parser) ParseScript(content string) map[int]string {
+	return p.ParseScriptContext(context.Background(), content)
+}
+
+// ParseScriptContext analyzes scripttest content and identifies executable lines.
+func (p *Parser) ParseScriptContext(ctx context.Context, content string) map[int]string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	lines := strings.Split(content, "\n")
 	commands := make(map[int]string)
 
 	for i, line := range lines {
+		if ctx.Err() != nil {
+			return commands
+		}
 		lineNum := i + 1
 		trimmed := strings.TrimSpace(line)
 

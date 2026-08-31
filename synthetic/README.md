@@ -6,7 +6,7 @@ The `synthetic` package provides comprehensive functionality for generating synt
 
 - **Modular Architecture**: Parsers organized in subpackages for better extensibility and maintainability
 - **Multi-language Support**: Built-in parsers for Bash, Shell, Python, Go templates, and Scripttest
-- **Parser Registry**: Central registry system for managing and discovering parsers
+- **Parser Registry**: Explicit registry ownership for managing and discovering parsers
 - **Easy Extension**: Simple interface for adding custom parsers for any script type
 - **Go Coverage Integration**: Seamlessly integrates with Go's coverage ecosystem
 - **Multiple Output Formats**: Binary pods, text profiles, and JSON (planned)
@@ -19,7 +19,7 @@ synthetic/
 ├── tracker.go              # Basic and script trackers
 ├── parsers/                # Parser subpackages
 │   ├── parser.go           # Common interface and registry
-│   ├── defaults/           # Auto-registers built-in parsers
+│   ├── defaults/           # Provides built-in parsers
 │   ├── bash/              # Bash script parser
 │   ├── shell/             # POSIX shell parser
 │   ├── python/            # Python script parser
@@ -340,14 +340,13 @@ func (p *YAMLParser) IsExecutable(line string) bool {
 }
 
 func main() {
-    // Register the custom parser globally
-    err := parsers.Register(&YAMLParser{})
+    registry := parsers.NewRegistry()
+    err := registry.Register(&YAMLParser{})
     if err != nil {
         panic(err)
     }
 
-    // Now it can be used by any ScriptTracker
-    tracker := synthetic.NewScriptTracker()
+    tracker := synthetic.NewScriptTrackerWithRegistry(registry)
     err = tracker.ParseAndTrack(yamlContent, "config.yaml", "yaml", "config-test")
     if err != nil {
         panic(err)
@@ -362,7 +361,7 @@ The parsers are now organized in subpackages for better modularity:
 ```
 synthetic/parsers/
 ├── parser.go          // Common interface and registry
-├── defaults/          // Auto-registers all built-in parsers  
+├── defaults/          // Provides all built-in parsers
 │   └── defaults.go
 ├── bash/             // Bash script parser
 │   └── bash.go
@@ -451,9 +450,8 @@ func (p *Parser) IsExecutable(line string) bool {
     return false
 }
 
-// Register automatically when imported
-func init() {
-    parsers.Register(&Parser{})
+func Register(registry *parsers.Registry) error {
+    return registry.Register(&Parser{})
 }
 ```
 
@@ -463,11 +461,15 @@ Then use it in your application:
 import (
     "github.com/tmc/covutil/synthetic"
     "github.com/tmc/covutil/synthetic/parsers"
-    _ "your-project/parsers/dockerfile" // Auto-register
+    "your-project/parsers/dockerfile"
 )
 
 func main() {
-    tracker := synthetic.NewScriptTracker()
+    registry := parsers.NewRegistry()
+    if err := dockerfile.Register(registry); err != nil {
+        panic(err)
+    }
+    tracker := synthetic.NewScriptTrackerWithRegistry(registry)
     
     dockerfileContent := `FROM alpine:latest
 RUN apk add --no-cache curl
@@ -840,14 +842,14 @@ Creates a new script tracker with a custom parser registry.
 
 #### Parser Registry Functions
 
-#### `parsers.Register(parser Parser) error`
-Registers a parser with the global registry.
+#### `(*parsers.Registry).Register(parser Parser) error`
+Registers a parser with a registry.
 
-#### `parsers.Get(nameOrExt string) (Parser, bool)`
-Retrieves a parser by name or extension from the global registry.
+#### `(*parsers.Registry).Get(nameOrExt string) (Parser, bool)`
+Retrieves a parser by name or extension from a registry.
 
-#### `parsers.List() map[string]Parser`
-Returns all registered parsers from the global registry.
+#### `(*parsers.Registry).List() map[string]Parser`
+Returns all registered parsers from a registry.
 
 ### Options
 

@@ -1,0 +1,52 @@
+# Orchestrate the polyglot fixture.
+env GOFLAGS=-mod=mod
+exec go build -o hello ./go/hello
+exec ./hello
+stdout 'hello covutil'
+exec bash embedded/setup.sh covutil
+stdout 'hello covutil'
+exec python3 embedded/generate.py covutil
+stdout 'hello covutil'
+
+-- embedded/setup.sh --
+#!/usr/bin/env bash
+set -euo pipefail
+
+name="${1:-covutil}"
+status=0
+
+greet() {
+  local target="$1"
+  if [[ -z "$target" ]]; then
+    status=1
+    target="world"
+  fi
+  printf 'hello %s\n' "$target"
+}
+
+greet "$name"
+exit "$status"
+
+-- embedded/generate.py --
+import json
+import sys
+
+
+class Greeter:
+    def __init__(self, name):
+        self.name = name
+
+    def message(self):
+        if not self.name:
+            return "hello world"
+        return f"hello {self.name}"
+
+
+def main():
+    name = sys.argv[1] if len(sys.argv) > 1 else "covutil"
+    payload = {"message": Greeter(name).message()}
+    print(json.dumps(payload))
+
+
+if __name__ == "__main__":
+    main()

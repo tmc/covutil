@@ -5,15 +5,16 @@ import (
 	"testing"
 
 	"github.com/tmc/covutil/synthetic/parsers"
+	"github.com/tmc/covutil/synthetic/parsers/defaults"
 )
 
 // TestParserModularityIntegration demonstrates the modular parser architecture
 func TestParserModularityIntegration(t *testing.T) {
 	// Test 1: Verify all default parsers are registered
 	t.Run("DefaultParsersRegistered", func(t *testing.T) {
-		expectedParsers := []string{"bash", "shell", "python", "gotemplate", "scripttest"}
+		expectedParsers := []string{"bash", "shell", "go", "javascript", "typescript", "python", "gotemplate", "scripttest"}
 
-		registeredTypes := parsers.DefaultRegistry.RegisteredTypes()
+		registeredTypes := defaults.NewRegistry().RegisteredTypes()
 
 		for _, expectedParser := range expectedParsers {
 			if _, exists := registeredTypes[expectedParser]; !exists {
@@ -33,6 +34,12 @@ func TestParserModularityIntegration(t *testing.T) {
 			{"bash", "bash"},
 			{"shell", "shell"},
 			{"sh", "shell"},
+			{"go", "go"},
+			{"js", "javascript"},
+			{"jsx", "javascript"},
+			{"typescript", "typescript"},
+			{"ts", "typescript"},
+			{"tsx", "typescript"},
 			{"python", "python"},
 			{"py", "python"},
 			{"gotemplate", "gotemplate"},
@@ -42,7 +49,7 @@ func TestParserModularityIntegration(t *testing.T) {
 		}
 
 		for _, tc := range testCases {
-			parser, exists := parsers.Get(tc.lookup)
+			parser, exists := defaults.NewRegistry().Get(tc.lookup)
 			if !exists {
 				t.Errorf("Failed to find parser for %s", tc.lookup)
 				continue
@@ -142,7 +149,7 @@ go build .`,
 		}
 
 		// Register a single parser
-		bashParser, _ := parsers.Get("bash") // Get from global registry
+		bashParser, _ := defaults.NewRegistry().Get("bash")
 		err = customRegistry.Register(bashParser)
 		if err != nil {
 			t.Fatalf("Failed to register bash parser: %v", err)
@@ -161,14 +168,14 @@ go build .`,
 		}
 	})
 
-	// Test 5: Test GetRegisteredParsers method
-	t.Run("GetRegisteredParsers", func(t *testing.T) {
+	// Test 5: Test RegisteredParsers method
+	t.Run("RegisteredParsers", func(t *testing.T) {
 		tracker := NewScriptTracker()
 
-		registeredTypes := tracker.GetRegisteredParsers()
+		registeredTypes := tracker.RegisteredParsers()
 
 		// Should have all default parsers
-		expectedParsers := []string{"bash", "shell", "python", "gotemplate", "scripttest"}
+		expectedParsers := []string{"bash", "shell", "go", "javascript", "typescript", "python", "gotemplate", "scripttest"}
 		for _, expected := range expectedParsers {
 			if _, exists := registeredTypes[expected]; !exists {
 				t.Errorf("Expected %s to be in registered parsers", expected)
@@ -213,26 +220,18 @@ VAR=value`
 	t.Log("Backward compatibility test passed")
 }
 
-// TestChromedpIntegration tests the chromedp parser integration
+// TestChromedpIntegration tests JavaScript tracker construction without a provider.
 func TestChromedpIntegration(t *testing.T) {
-	// Chromedp parser has been moved to a separate module/plugin
-	// This test now verifies it's not in the default registry
-
 	if testing.Short() {
 		t.Skip("Skipping chromedp integration test in short mode")
 	}
 
-	// Verify chromedp parser is NOT registered by default
-	_, found := parsers.Get("chromedp")
-	if found {
-		t.Fatal("chromedp parser should not be registered by default (it's a plugin)")
-	}
-
-	// Verify that JavaScript tracker is available for plugin usage
 	jsTracker := NewJavaScriptTracker()
 	if jsTracker == nil {
 		t.Fatal("JavaScript tracker should be available")
 	}
 
-	t.Log("Chromedp parser is correctly implemented as a plugin")
+	if err := jsTracker.CollectFromURL("http://example.com"); err == nil {
+		t.Fatal("CollectFromURL succeeded without a provider")
+	}
 }

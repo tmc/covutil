@@ -21,13 +21,10 @@
 //
 // The Registry manages parser registration and lookup:
 //
-//	// Global registry used by default
-//	parsers.Register(myParser)
-//	parser, exists := parsers.Get("mytype")
-//	allParsers := parsers.List()
-//
-//	// Custom registry for isolated environments
 //	registry := parsers.NewRegistry()
+//	registry.Register(myParser)
+//	parser, exists := registry.Get("mytype")
+//	allParsers := registry.List()
 //	tracker := synthetic.NewScriptTrackerWithRegistry(registry)
 //
 // # Built-in Parsers
@@ -36,6 +33,8 @@
 //
 //   - bash: Advanced bash syntax with functions, arrays, here docs
 //   - shell: POSIX shell compatibility
+//   - golang: Go source syntax including functions, control flow, assignments, and calls
+//   - ecmascript: JavaScript and TypeScript syntax for static line coverage
 //   - python: Python 3 syntax including classes, decorators, imports
 //   - gotemplate: Go template directives and functions
 //   - scripttest: Go's scripttest format (300+ commands)
@@ -43,8 +42,6 @@
 // # Usage Examples
 //
 // ## Using Built-in Parsers
-//
-//	import _ "github.com/tmc/covutil/synthetic/parsers/defaults"
 //
 //	tracker := synthetic.NewScriptTracker()
 //	err := tracker.ParseAndTrack(bashScript, "script.sh", "bash", "test")
@@ -73,23 +70,23 @@
 //	    // Implementation...
 //	}
 //
-//	// Register globally
-//	parsers.Register(&DockerfileParser{})
+//	registry := parsers.NewRegistry()
+//	registry.Register(&DockerfileParser{})
 //
 // ## Parser Discovery
 //
 //	// List all registered parsers
-//	allParsers := parsers.List()
+//	allParsers := registry.List()
 //	for name, parser := range allParsers {
 //	    fmt.Printf("%s: %s\n", name, parser.Description())
 //	}
 //
 //	// Get parser by name or extension
-//	parser, exists := parsers.Get("dockerfile")
-//	parser, exists = parsers.Get("Dockerfile")  // Same result
+//	parser, exists := registry.Get("dockerfile")
+//	parser, exists = registry.Get("Dockerfile")  // Same result
 //
 //	// Get all registered types and their extensions
-//	types := parsers.RegisteredTypes()
+//	types := registry.RegisteredTypes()
 //	for name, exts := range types {
 //	    fmt.Printf("%s supports: %v\n", name, exts)
 //	}
@@ -106,18 +103,13 @@
 //	type Parser struct{}
 //	// ... implement interface
 //
-//	func init() {
-//	    parsers.Register(&Parser{})
-//	}
-//
 //	// main.go
-//	import _ "myproject/parsers/myformat"
+//	registry.Register(&myformat.Parser{})
 //
 // ## Plugin-style Registration
 //
-//	// Register parsers conditionally
 //	if featureEnabled {
-//	    parsers.Register(&AdvancedParser{})
+//	    registry.Register(&AdvancedParser{})
 //	}
 //
 // ## Testing Custom Parsers

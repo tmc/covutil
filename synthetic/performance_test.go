@@ -13,7 +13,6 @@ import (
 
 	"github.com/tmc/covutil/synthetic/parsers"
 	"github.com/tmc/covutil/synthetic/parsers/bash"
-	"github.com/tmc/covutil/synthetic/parsers/defaults"
 	"github.com/tmc/covutil/synthetic/parsers/gotemplate"
 	"github.com/tmc/covutil/synthetic/parsers/python"
 	"github.com/tmc/covutil/synthetic/parsers/shell"
@@ -26,7 +25,7 @@ func BenchmarkBasicTrackerOperations(b *testing.B) {
 	b.Run("Track_Sequential", func(b *testing.B) {
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		for i := 0; i < b.N; i++ {
 			tracker.Track("test_artifact", fmt.Sprintf("%d", i%1000), true)
 		}
@@ -35,7 +34,7 @@ func BenchmarkBasicTrackerOperations(b *testing.B) {
 	b.Run("Track_Concurrent", func(b *testing.B) {
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		b.RunParallel(func(pb *testing.PB) {
 			i := 0
 			for pb.Next() {
@@ -53,7 +52,7 @@ func BenchmarkBasicTrackerOperations(b *testing.B) {
 
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		for i := 0; i < b.N; i++ {
 			_, err := tracker.GeneratePod()
 			if err != nil {
@@ -70,7 +69,7 @@ func BenchmarkBasicTrackerOperations(b *testing.B) {
 
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		for i := 0; i < b.N; i++ {
 			_, err := tracker.GenerateProfile("text")
 			if err != nil {
@@ -87,7 +86,7 @@ func BenchmarkBasicTrackerOperations(b *testing.B) {
 
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		for i := 0; i < b.N; i++ {
 			_ = tracker.GetReport()
 		}
@@ -117,9 +116,6 @@ func BenchmarkTrackerScaling(b *testing.B) {
 
 // BenchmarkParsers benchmarks the performance of different parsers
 func BenchmarkParsers(b *testing.B) {
-	// Initialize default parsers
-	defaults.RegisterDefaults()
-
 	// Test scripts of varying complexity
 	testScripts := map[string]string{
 		"bash_simple": `#!/bin/bash
@@ -180,7 +176,7 @@ func main() {
 // BenchmarkParserRegistry benchmarks parser registry operations
 func BenchmarkParserRegistry(b *testing.B) {
 	registry := parsers.NewRegistry()
-	
+
 	// Register test parsers
 	testParsers := []parsers.Parser{
 		&bash.Parser{},
@@ -221,11 +217,11 @@ func BenchmarkParserRegistry(b *testing.B) {
 // BenchmarkConcurrentTracking benchmarks concurrent tracking operations
 func BenchmarkConcurrentTracking(b *testing.B) {
 	numWorkers := []int{1, 2, 4, 8, 16}
-	
+
 	for _, workers := range numWorkers {
 		b.Run(fmt.Sprintf("Workers_%d", workers), func(b *testing.B) {
 			tracker := NewBasicTracker()
-			
+
 			b.ResetTimer()
 			b.ReportAllocs()
 
@@ -260,7 +256,7 @@ func BenchmarkMemoryUsage(b *testing.B) {
 
 			for i := 0; i < b.N; i++ {
 				tracker := NewBasicTracker()
-				
+
 				// Simulate tracking many locations
 				for j := 0; j < size; j++ {
 					artifact := fmt.Sprintf("artifact_%d", j%100)
@@ -292,7 +288,7 @@ func BenchmarkStringOperations(b *testing.B) {
 
 	b.Run("LocationParsing", func(b *testing.B) {
 		locations := []string{"1", "100", "1000", "line_50", "invalid"}
-		
+
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			location := locations[i%len(locations)]
@@ -309,7 +305,7 @@ func BenchmarkStringOperations(b *testing.B) {
 
 		b.ResetTimer()
 		b.ReportAllocs()
-		
+
 		for i := 0; i < b.N; i++ {
 			report := tracker.GetReport()
 			_ = len(report) // Use the result
@@ -320,10 +316,10 @@ func BenchmarkStringOperations(b *testing.B) {
 // BenchmarkHashGeneration benchmarks hash generation for meta files
 func BenchmarkHashGeneration(b *testing.B) {
 	tracker := NewBasicTracker()
-	
+
 	// Pre-populate with varying amounts of data
 	dataSizes := []int{10, 100, 1000, 10000}
-	
+
 	for _, size := range dataSizes {
 		b.Run(fmt.Sprintf("HashSize_%d", size), func(b *testing.B) {
 			// Clear and populate tracker
@@ -366,7 +362,7 @@ func generateComplexBashScript(lines int) string {
 	for i := 0; i < lines; i++ {
 		cmd := commands[i%len(commands)]
 		script.WriteString(fmt.Sprintf(cmd+"\n", i, i))
-		
+
 		if i%10 == 0 {
 			script.WriteString("if [ $? -eq 0 ]; then\n")
 			script.WriteString("    echo 'Success'\n")
@@ -466,7 +462,7 @@ func BenchmarkRealWorldScenarios(b *testing.B) {
 	b.Run("CI_Pipeline_Simulation", func(b *testing.B) {
 		// Simulate a CI pipeline tracking multiple scripts
 		tracker := NewBasicTracker()
-		
+
 		scripts := []string{
 			"build.sh", "test.sh", "deploy.sh", "cleanup.sh",
 			"setup_env.py", "run_tests.py", "generate_report.py",
@@ -488,7 +484,7 @@ func BenchmarkRealWorldScenarios(b *testing.B) {
 			// Generate reports (typical CI workflow)
 			_ = tracker.GetReport()
 			_, _ = tracker.GeneratePod()
-			
+
 			tracker.Reset()
 		}
 	})
@@ -496,7 +492,7 @@ func BenchmarkRealWorldScenarios(b *testing.B) {
 	b.Run("Large_Monorepo_Simulation", func(b *testing.B) {
 		// Simulate tracking in a large monorepo with many services
 		tracker := NewBasicTracker()
-		
+
 		b.ResetTimer()
 		b.ReportAllocs()
 
@@ -507,7 +503,7 @@ func BenchmarkRealWorldScenarios(b *testing.B) {
 				for scriptIdx := 0; scriptIdx < scriptsPerService; scriptIdx++ {
 					artifact := fmt.Sprintf("services/service_%d/scripts/script_%d.sh", service, scriptIdx)
 					lines := rand.Intn(50) + 10 // 10-60 lines per script
-					
+
 					for line := 1; line <= lines; line++ {
 						executed := rand.Float32() < 0.6 // 60% execution rate
 						tracker.Track(artifact, fmt.Sprintf("%d", line), executed)

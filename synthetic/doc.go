@@ -17,10 +17,12 @@
 //
 //   - parsers/bash: Advanced bash syntax with functions, arrays, here docs
 //   - parsers/shell: POSIX shell compatibility
+//   - parsers/golang: Go source syntax including functions, control flow, assignments, and calls
+//   - parsers/ecmascript: JavaScript and TypeScript syntax for static line coverage
 //   - parsers/python: Python 3 syntax including classes, decorators, imports
 //   - parsers/gotemplate: Go template directives and functions
 //   - parsers/scripttest: Go's scripttest format for integration tests (300+ commands)
-//   - parsers/defaults: Auto-registers all built-in parsers
+//   - parsers/defaults: Provides all built-in parsers
 //
 // # Supported Script Types
 //
@@ -28,6 +30,9 @@
 //
 //   - Bash scripts (.bash, bash): Advanced bash syntax with functions, arrays, here docs
 //   - Shell scripts (.sh, shell): POSIX shell compatibility
+//   - Go source (.go, go): Go functions, control flow, assignments, and calls
+//   - JavaScript files (.js, .jsx, javascript): imports, exports, functions, classes, assignments, and calls
+//   - TypeScript files (.ts, .tsx, typescript): imports, exports, types, awaits, classes, and calls
 //   - Python scripts (.py, python): Python 3 syntax including classes, decorators, imports
 //   - Go templates (.tmpl, gotemplate): Go template directives and functions
 //   - Scripttest files (.txt, .txtar, scripttest): Go's scripttest format for integration tests
@@ -419,7 +424,7 @@
 //
 // # Custom Parsers and Extensibility
 //
-// The package uses a modular parser architecture with a central registry system.
+// The package uses a modular parser architecture with explicit registries.
 // Parsers are organized in subpackages and can be easily extended.
 //
 // ## Parser Registry System
@@ -428,13 +433,10 @@
 //
 //	import "github.com/tmc/covutil/synthetic/parsers"
 //
-//	// Global registry used by default
-//	err := parsers.Register(myParser)
-//	parser, exists := parsers.Get("mytype")
-//	allParsers := parsers.List()
-//
-//	// Custom registry for isolated environments
 //	registry := parsers.NewRegistry()
+//	err := registry.Register(myParser)
+//	parser, exists := registry.Get("mytype")
+//	allParsers := registry.List()
 //	tracker := synthetic.NewScriptTrackerWithRegistry(registry)
 //
 // ## Implementing Custom Parsers
@@ -495,15 +497,13 @@
 //		return false
 //	}
 //
-//	// Register globally for use by all ScriptTrackers
-//	err := parsers.Register(&YAMLParser{})
+//	registry := parsers.NewRegistry()
+//	err := registry.Register(&YAMLParser{})
 //	if err != nil {
 //		log.Fatal(err)
 //	}
 //
-//	// Or register with a specific tracker (deprecated, but still supported)
-//	tracker := synthetic.NewScriptTracker()
-//	tracker.RegisterParser("yaml", &YAMLParser{})
+//	tracker := synthetic.NewScriptTrackerWithRegistry(registry)
 //
 //	err = tracker.ParseAndTrack(yamlContent, "config.yaml", "yaml", "config-test")
 //	if err != nil {

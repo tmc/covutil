@@ -1,12 +1,13 @@
 package synthetic
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
 
 	"github.com/tmc/covutil/synthetic/parsers"
-	_ "github.com/tmc/covutil/synthetic/parsers/defaults" // Auto-register default parsers
+	"github.com/tmc/covutil/synthetic/parsers/defaults"
 )
 
 // ScriptTracker provides specialized tracking for script execution
@@ -28,7 +29,7 @@ type ScriptParser interface {
 func NewScriptTracker(options ...Option) *ScriptTracker {
 	st := &ScriptTracker{
 		BasicTracker: NewBasicTracker(options...),
-		registry:     parsers.DefaultRegistry,
+		registry:     defaults.NewRegistry(),
 	}
 
 	// Register default parsers
@@ -47,29 +48,36 @@ func NewScriptTrackerWithRegistry(registry *parsers.Registry, options ...Option)
 	}
 }
 
-// RegisterParser registers a parser for a specific script type
-// Deprecated: Use parsers.Register() instead for global registration
+// RegisterParser registers a parser for a specific script type.
 func (st *ScriptTracker) RegisterParser(scriptType string, parser parsers.Parser) {
-	// For backward compatibility, we'll create a local registry if needed
-	if st.registry == parsers.DefaultRegistry {
-		st.registry = parsers.NewRegistry()
-		// Copy existing parsers
-		for _, p := range parsers.DefaultRegistry.List() {
-			st.registry.Register(p)
-		}
-	}
-	st.registry.Register(parser)
+	_ = st.registry.Register(parser)
 }
 
 // ParseAndTrack parses a script and sets up tracking for its executable lines
 func (st *ScriptTracker) ParseAndTrack(scriptContent, scriptName, scriptType, testName string) error {
+	return st.ParseAndTrackContext(context.Background(), scriptContent, scriptName, scriptType, testName)
+}
+
+// ParseAndTrackContext parses a script and sets up tracking for its executable lines.
+func (st *ScriptTracker) ParseAndTrackContext(ctx context.Context, scriptContent, scriptName, scriptType, testName string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	spanID, hasSpanID := SpanIDFromContext(ctx)
+
 	parser, exists := st.registry.Get(scriptType)
 	if !exists {
 		return fmt.Errorf("no parser registered for script type: %s", scriptType)
 	}
 
 	// Parse the script to identify executable lines
-	commands := parser.ParseScript(scriptContent)
+	commands := parseScriptWithContext(ctx, parser, scriptContent)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	// Set up tracking for each executable line
 	st.mu.Lock()
@@ -86,25 +94,54 @@ func (st *ScriptTracker) ParseAndTrack(scriptContent, scriptName, scriptType, te
 	}
 
 	coverage := st.coverages[key]
+	if hasSpanID {
+		addCoverageSpanID(coverage, spanID)
+	}
 	coverage.Commands = commands
 	coverage.TotalLines = len(commands)
 
 	return nil
 }
 
-// GetRegisteredParsers returns information about all registered parsers
-func (st *ScriptTracker) GetRegisteredParsers() map[string][]string {
+type contextParser interface {
+	ParseScriptContext(context.Context, string) map[int]string
+}
+
+func parseScriptWithContext(ctx context.Context, parser parsers.Parser, content string) map[int]string {
+	if p, ok := parser.(contextParser); ok {
+		return p.ParseScriptContext(ctx, content)
+	}
+	return parser.ParseScript(content)
+}
+
+// RegisteredParsers returns information about all registered parsers.
+func (st *ScriptTracker) RegisteredParsers() map[string][]string {
 	return st.registry.RegisteredTypes()
 }
 
 // TrackExecution records that a specific line in a script was executed
 func (st *ScriptTracker) TrackExecution(scriptName, testName string, lineNumber int) {
+	st.TrackExecutionContext(context.Background(), scriptName, testName, lineNumber)
+}
+
+// TrackExecutionContext records that a specific line in a script was executed.
+func (st *ScriptTracker) TrackExecutionContext(ctx context.Context, scriptName, testName string, lineNumber int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	spanID, hasSpanID := SpanIDFromContext(ctx)
 	key := fmt.Sprintf("%s:%s", testName, scriptName)
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	if coverage, exists := st.coverages[key]; exists {
+		if hasSpanID {
+			addCoverageSpanID(coverage, spanID)
+		}
 		coverage.ExecutedLines[lineNumber] = true
 	}
 }

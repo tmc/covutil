@@ -3,14 +3,10 @@ package synthetic
 import (
 	"errors"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/tmc/covutil/synthetic/parsers"
-	"github.com/tmc/covutil/synthetic/parsers/plugin"
 )
 
 // JavaScriptCoverageProvider is an interface for JavaScript coverage collection
@@ -120,7 +116,7 @@ type JavaScriptTracker struct {
 }
 
 // NewJavaScriptTracker creates a new JavaScript coverage tracker
-// It will attempt to use the chromedp parser if available
+// A JavaScript coverage provider can be attached with SetProvider.
 func NewJavaScriptTracker(options ...Option) *JavaScriptTracker {
 	basicTracker := NewBasicTracker(options...)
 
@@ -136,15 +132,6 @@ func NewJavaScriptTracker(options ...Option) *JavaScriptTracker {
 		tracker.testName = testName
 	}
 
-	// Try to find a JavaScript coverage provider
-	// First check if chromedp parser is available via plugin
-	if parser, ok := parsers.Get("chromedp"); ok {
-		// If the parser implements JavaScriptCoverageProvider, use it
-		if provider, ok := parser.(JavaScriptCoverageProvider); ok {
-			tracker.provider = provider
-		}
-	}
-
 	return tracker
 }
 
@@ -158,19 +145,7 @@ func (t *JavaScriptTracker) SetProvider(provider JavaScriptCoverageProvider) {
 // CollectFromURL navigates to a URL and collects JavaScript coverage
 func (t *JavaScriptTracker) CollectFromURL(url string) error {
 	if t.provider == nil {
-		// Try to load chromedp plugin if not already loaded
-		_ = plugin.Load("chromedp-parser.so")
-
-		// Check again
-		if parser, ok := parsers.Get("chromedp"); ok {
-			if provider, ok := parser.(JavaScriptCoverageProvider); ok {
-				t.provider = provider
-			}
-		}
-
-		if t.provider == nil {
-			return errors.New("no JavaScript coverage provider available - install chromedp-parser plugin")
-		}
+		return errors.New("no JavaScript coverage provider available")
 	}
 
 	results, err := t.provider.CollectCoverage(url)
@@ -454,22 +429,4 @@ func ToCoverageProfile(r *JavaScriptCoverageResult) string {
 	}
 
 	return strings.Join(lines, "\n")
-}
-
-// TryLoadChromedpPlugin attempts to load the chromedp parser plugin
-// This is a convenience function that can be called at package initialization
-func TryLoadChromedpPlugin() {
-	pluginPaths := []string{
-		"chromedp-parser.so",
-		"./chromedp-parser.so",
-		"/usr/local/lib/covutil/chromedp-parser.so",
-		"/usr/lib/covutil/chromedp-parser.so",
-	}
-
-	for _, path := range pluginPaths {
-		if err := plugin.Load(path); err == nil {
-			log.Printf("Successfully loaded chromedp parser plugin from %s", path)
-			return
-		}
-	}
 }

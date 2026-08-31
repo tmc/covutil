@@ -1,6 +1,7 @@
 package synthetic
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,18 @@ func TestBasicTracker(t *testing.T) {
 
 	if !strings.Contains(string(profile), "mode: set") {
 		t.Error("Text profile should start with mode declaration")
+	}
+}
+
+func TestBasicTrackerGenerateJSONProfileNotImplemented(t *testing.T) {
+	tracker := NewBasicTracker()
+
+	profile, err := tracker.GenerateProfile("json")
+	if !errors.Is(err, ErrNotImplemented) {
+		t.Fatalf("GenerateProfile(json) error = %v, want ErrNotImplemented", err)
+	}
+	if profile != nil {
+		t.Fatalf("GenerateProfile(json) returned profile %q, want nil", profile)
 	}
 }
 
