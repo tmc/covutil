@@ -95,8 +95,8 @@ func (f *Forest) RemoveTree(id string) error {
 	return nil
 }
 
-// GetTree retrieves a coverage tree by ID
-func (f *Forest) GetTree(id string) (*Tree, error) {
+// Tree retrieves a coverage tree by ID.
+func (f *Forest) Tree(id string) (*Tree, error) {
 	tree, exists := f.Trees[id]
 	if !exists {
 		return nil, fmt.Errorf("tree %s not found", id)

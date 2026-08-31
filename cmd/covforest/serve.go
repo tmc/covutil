@@ -69,7 +69,7 @@ func runServe(ctx context.Context, args []string) error {
 	})
 	mux.HandleFunc("/api/tree/", func(w http.ResponseWriter, r *http.Request) {
 		treeID := strings.TrimPrefix(r.URL.Path, "/api/tree/")
-		tree, err := forest.GetTree(treeID)
+		tree, err := forest.Tree(treeID)
 		if err != nil {
 			http.NotFound(w, r)
 			return
