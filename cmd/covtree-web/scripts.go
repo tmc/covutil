@@ -23,10 +23,10 @@ type ScriptInfo struct {
 
 // ScriptLine holds a single line from a scripttest file with classification.
 type ScriptLine struct {
-	Number   int              `json:"number"`
-	Text     string           `json:"text"`
-	Kind     string           `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
-	Executed bool             `json:"executed"`
+	Number   int               `json:"number"`
+	Text     string            `json:"text"`
+	Kind     string            `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
+	Executed bool              `json:"executed"`
 	Coverage []PackageCoverage `json:"coverage,omitempty"` // per-command coverage for exec lines
 }
 
@@ -104,7 +104,7 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 		if err != nil {
 			return nil, err
 		}
-		name := filepath.Base(path)
+		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		info := &ScriptInfo{
 			Name:  name,
 			Lines: parseScriptLines(data),
