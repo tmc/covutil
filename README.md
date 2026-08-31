@@ -31,10 +31,10 @@ go install github.com/tmc/covutil/cmd/covtree@latest
 go install github.com/tmc/covutil/cmd/covforest@latest
 go install github.com/tmc/covutil/cmd/covtree-web@latest
 
-# Experimental tools
-go install github.com/tmc/covutil/exp/cmd/covanalyze@latest
-go install github.com/tmc/covutil/exp/cmd/covcompare@latest
-go install github.com/tmc/covutil/exp/cmd/covdiff@latest
+# Additional tools
+go install github.com/tmc/covutil/cmd/covanalyze@latest
+go install github.com/tmc/covutil/cmd/covcompare@latest
+go install github.com/tmc/covutil/cmd/covdiff@latest
 ```
 
 ## Quick Start
@@ -348,6 +348,44 @@ go test -v ./...
 | `covcompare` | Compare coverage between runs |
 | `covdiff` | Show coverage differences and deltas |
 
+### Multi-language CLI analysis
+
+The CLI tools operate on Go coverage profile syntax even when the files describe
+synthetic language surfaces. This makes the output easy for humans and agents to
+inspect without parsing language-specific coverage formats.
+
+```bash
+# Headless package summary for Go plus synthetic surfaces.
+covanalyze -go -analyze -profile cmd/testdata/multilang/current.cov -format json
+
+# Compare two multi-language profiles.
+covcompare \
+  -legacy cmd/testdata/multilang/base.cov \
+  -scripttest cmd/testdata/multilang/current.cov \
+  -diff-dir /tmp/covutil-multilang-diff
+
+# Show package/file coverage lost between profiles.
+covdiff cmd/testdata/multilang/base.cov cmd/testdata/multilang/current.cov
+```
+
+Expected package surfaces include:
+
+- `github.com/tmc/covutil/sample/go`
+- `synthetic/javascript`
+- `synthetic/typescript`
+- `synthetic/python`
+- `synthetic/bash`
+- `synthetic/scripttest`
+- `synthetic/scripttest/smoke.txtar/embed` for source files embedded inside
+  a `.txtar` script, such as `embed/deploy.sh` or `embed/generate.py`
+
+The JSON output includes source ranges for each covered artifact block:
+`file`, `start_line`, `start_col`, `end_line`, and `end_col`. Non-scripttest
+synthetic languages are reported as first-class artifact types with ranges;
+scripttest can still orchestrate them separately. Embedded files inside a
+scripttest archive are reported as their own source-range artifacts, not just
+as the surrounding command lines.
+
 ### Synthetic Coverage
 
 Track coverage for non-Go artifacts with built-in parsers:
@@ -456,10 +494,8 @@ func (p *DockerfileParser) IsExecutable(line string) bool {
     // Determine if line is executable (FROM, RUN, COPY, etc.)
 }
 
-// Register globally
-func init() {
-    parsers.Register(&DockerfileParser{})
-}
+registry := parsers.NewRegistry()
+err := registry.Register(&DockerfileParser{})
 ```
 
 ## API Reference

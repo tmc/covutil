@@ -5,8 +5,7 @@
 //   - Directory mode: compare two coverage directories (-baseline, -current)
 //
 // Directory mode loads CoverageTrees and produces summary, function-level,
-// or block-level count delta output. Profile mode preserves the original
-// behavior of delegating to the experimental implementation.
+// or block-level count delta output.
 package main
 
 import (
@@ -16,9 +15,9 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/covutil/covtree"
@@ -49,6 +48,28 @@ type config struct {
 	file     string
 	funcs    bool
 	counts   bool
+}
+
+// profileLine represents one block in a text coverage profile.
+type profileLine struct {
+	File        string
+	StartLine   int
+	StartCol    int
+	EndLine     int
+	EndCol      int
+	NumStmt     int
+	Count       int
+	IsUncovered bool
+}
+
+// profileDiff represents a block covered in the first profile but not the second.
+type profileDiff struct {
+	File      string
+	StartLine int
+	StartCol  int
+	EndLine   int
+	EndCol    int
+	NumStmt   int
 }
 
 func parseFlags(args []string) (*config, error) {
@@ -510,7 +531,7 @@ func colorRed(s string) string {
 	return "\033[31m" + s + "\033[0m"
 }
 
-// runProfileMode preserves the original profile-based comparison behavior.
+// runProfileMode compares two text coverage profiles.
 func runProfileMode(c *config) int {
 	if c.profile1 == "" || c.profile2 == "" {
 		fmt.Fprintf(os.Stderr, "error: two coverage profiles must be specified\n\n")
@@ -539,39 +560,289 @@ func runProfileMode(c *config) int {
 		fmt.Println()
 	}
 
+	lines1, err := parseCoverageProfile(c.profile1)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error parsing profile 1: %v\n", err)
+		return 1
+	}
+	lines2, err := parseCoverageProfile(c.profile2)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error parsing profile 2: %v\n", err)
+		return 1
+	}
+
+	w := io.Writer(os.Stdout)
 	if c.output != "" {
 		if err := os.MkdirAll(filepath.Dir(c.output), 0755); err != nil {
 			fmt.Fprintf(os.Stderr, "error creating output directory: %v\n", err)
 			return 1
 		}
-	}
-
-	cmd := exec.Command("go", "run", "./exp/cmd/covdiff/cmd", c.profile1, c.profile2)
-
-	if c.output != "" {
-		outFile, err := os.Create(c.output)
+		f, err := os.Create(c.output)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error creating output file: %v\n", err)
 			return 1
 		}
-		defer outFile.Close()
-		cmd.Stdout = outFile
-	} else {
-		cmd.Stdout = os.Stdout
-	}
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			return exitErr.ExitCode()
-		}
-		return 1
+		defer f.Close()
+		w = f
 	}
 
+	writeProfileDiff(w, c.profile1, c.profile2, lines1, lines2)
 	if c.verbose && c.output != "" {
 		fmt.Printf("\nDiff results written to: %s\n", c.output)
 	}
 	return 0
+}
+
+func parseCoverageProfile(path string) ([]profileLine, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var lines []profileLine
+	scanner := bufio.NewScanner(f)
+	if scanner.Scan() {
+		// mode line
+	}
+	for scanner.Scan() {
+		line := scanner.Text()
+		p, ok := parseCoverageLine(line)
+		if ok {
+			lines = append(lines, p)
+		}
+	}
+	return lines, scanner.Err()
+}
+
+func parseCoverageLine(line string) (profileLine, bool) {
+	file, rest, ok := strings.Cut(line, ":")
+	if !ok {
+		return profileLine{}, false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) != 3 {
+		return profileLine{}, false
+	}
+	start, end, ok := strings.Cut(fields[0], ",")
+	if !ok {
+		return profileLine{}, false
+	}
+	startLine, startCol, ok := parseProfilePos(start)
+	if !ok {
+		return profileLine{}, false
+	}
+	endLine, endCol, ok := parseProfilePos(end)
+	if !ok {
+		return profileLine{}, false
+	}
+	numStmt, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return profileLine{}, false
+	}
+	count, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return profileLine{}, false
+	}
+	return profileLine{
+		File:        file,
+		StartLine:   startLine,
+		StartCol:    startCol,
+		EndLine:     endLine,
+		EndCol:      endCol,
+		NumStmt:     numStmt,
+		Count:       count,
+		IsUncovered: count == 0,
+	}, true
+}
+
+func parseProfilePos(pos string) (line, col int, ok bool) {
+	lineText, colText, found := strings.Cut(pos, ".")
+	if !found {
+		return 0, 0, false
+	}
+	line, err := strconv.Atoi(lineText)
+	if err != nil {
+		return 0, 0, false
+	}
+	col, err = strconv.Atoi(colText)
+	if err != nil {
+		return 0, 0, false
+	}
+	return line, col, true
+}
+
+func writeProfileDiff(w io.Writer, profile1, profile2 string, lines1, lines2 []profileLine) {
+	uncovered1 := filterUncovered(lines1)
+	uncovered2 := filterUncovered(lines2)
+
+	total1 := sumProfileStatements(lines1)
+	total2 := sumProfileStatements(lines2)
+	uncoveredStmts1 := sumProfileStatements(uncovered1)
+	uncoveredStmts2 := sumProfileStatements(uncovered2)
+	covered1 := total1 - uncoveredStmts1
+	covered2 := total2 - uncoveredStmts2
+
+	coverage1 := coveragePercent(covered1, total1)
+	coverage2 := coveragePercent(covered2, total2)
+
+	fmt.Fprintf(w, "\nCoverage Statistics:\n")
+	fmt.Fprintf(w, "  Profile 1 (%s): %.1f%% (%d of %d statements)\n", profile1, coverage1, covered1, total1)
+	fmt.Fprintf(w, "  Profile 2 (%s): %.1f%% (%d of %d statements)\n", profile2, coverage2, covered2, total2)
+	fmt.Fprintf(w, "\nCoverage Gap: %.1f%% (%d statements)\n", coverage1-coverage2, covered1-covered2)
+
+	missingCoverage := findMissingProfileCoverage(lines1, lines2)
+	fileGroup := make(map[string][]profileDiff)
+	for _, diff := range missingCoverage {
+		fileGroup[diff.File] = append(fileGroup[diff.File], diff)
+	}
+
+	type fileImpact struct {
+		File              string
+		MissingStatements int
+	}
+	var impacts []fileImpact
+	for file, diffs := range fileGroup {
+		stmtCount := 0
+		for _, diff := range diffs {
+			stmtCount += diff.NumStmt
+		}
+		impacts = append(impacts, fileImpact{File: file, MissingStatements: stmtCount})
+	}
+	sort.Slice(impacts, func(i, j int) bool {
+		return impacts[i].MissingStatements > impacts[j].MissingStatements
+	})
+
+	fmt.Fprintf(w, "\nTop files to focus on for coverage improvement:\n")
+	for i, fi := range impacts {
+		if i >= 10 || fi.MissingStatements == 0 {
+			break
+		}
+		percent := 0
+		if total1 > 0 {
+			percent = int(float64(fi.MissingStatements) / float64(total1) * 100)
+		}
+		fmt.Fprintf(w, "  %d. %s: %d statements (%d%%)\n",
+			i+1, fi.File, fi.MissingStatements, percent)
+	}
+
+	fmt.Fprintf(w, "\nPackages with missing coverage:\n")
+	for _, pi := range packageImpacts(fileGroup) {
+		if pi.MissingStatements == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "  %s: %d statements\n", pi.Package, pi.MissingStatements)
+	}
+
+	var allMissing []profileDiff
+	for _, diffs := range fileGroup {
+		allMissing = append(allMissing, diffs...)
+	}
+	sort.Slice(allMissing, func(i, j int) bool {
+		return allMissing[i].NumStmt > allMissing[j].NumStmt
+	})
+
+	fmt.Fprintf(w, "\nTop 20 specific blocks to cover:\n")
+	for i, diff := range allMissing {
+		if i >= 20 || diff.NumStmt == 0 {
+			break
+		}
+		if diff.StartLine == diff.EndLine {
+			fmt.Fprintf(w, "  %s:%d.%d,%d.%d - %d statements\n",
+				diff.File, diff.StartLine, diff.StartCol, diff.EndLine, diff.EndCol, diff.NumStmt)
+		} else {
+			fmt.Fprintf(w, "  %s:%d.%d,%d.%d - %d statements\n",
+				diff.File, diff.StartLine, diff.StartCol, diff.EndLine, diff.EndCol, diff.NumStmt)
+		}
+	}
+}
+
+type packageImpact struct {
+	Package           string
+	MissingStatements int
+}
+
+func packageImpacts(fileGroup map[string][]profileDiff) []packageImpact {
+	byPkg := make(map[string]int)
+	for file, diffs := range fileGroup {
+		pkg := profilePackage(file)
+		for _, diff := range diffs {
+			byPkg[pkg] += diff.NumStmt
+		}
+	}
+	out := make([]packageImpact, 0, len(byPkg))
+	for pkg, stmts := range byPkg {
+		out = append(out, packageImpact{Package: pkg, MissingStatements: stmts})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MissingStatements == out[j].MissingStatements {
+			return out[i].Package < out[j].Package
+		}
+		return out[i].MissingStatements > out[j].MissingStatements
+	})
+	return out
+}
+
+func profilePackage(file string) string {
+	dir := filepath.Dir(filepath.ToSlash(file))
+	if dir == "." {
+		return filepath.Base(file)
+	}
+	return dir
+}
+
+func coveragePercent(covered, total int) float64 {
+	if total == 0 {
+		return 0
+	}
+	return float64(covered) / float64(total) * 100
+}
+
+func filterUncovered(lines []profileLine) []profileLine {
+	var result []profileLine
+	for _, line := range lines {
+		if line.IsUncovered {
+			result = append(result, line)
+		}
+	}
+	return result
+}
+
+func sumProfileStatements(lines []profileLine) int {
+	total := 0
+	for _, line := range lines {
+		total += line.NumStmt
+	}
+	return total
+}
+
+func findMissingProfileCoverage(profile1, profile2 []profileLine) []profileDiff {
+	covered2 := make(map[string]bool)
+	for _, line := range profile2 {
+		if !line.IsUncovered {
+			covered2[profileKey(line)] = true
+		}
+	}
+
+	var missing []profileDiff
+	for _, line := range profile1 {
+		if line.IsUncovered || covered2[profileKey(line)] {
+			continue
+		}
+		missing = append(missing, profileDiff{
+			File:      line.File,
+			StartLine: line.StartLine,
+			StartCol:  line.StartCol,
+			EndLine:   line.EndLine,
+			EndCol:    line.EndCol,
+			NumStmt:   line.NumStmt,
+		})
+	}
+	return missing
+}
+
+func profileKey(line profileLine) string {
+	return fmt.Sprintf("%s:%d.%d,%d.%d", line.File, line.StartLine, line.StartCol, line.EndLine, line.EndCol)
 }
 
 func printUsage(w io.Writer) {
