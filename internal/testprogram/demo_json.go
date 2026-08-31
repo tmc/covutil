@@ -11,7 +11,7 @@ func demonstrateJsonFunctionality() {
 
 	// Load first JSON file
 	fmt.Println("\nLoading sample_coverage.json...")
-	data1, err := loadJsonFile("sample_coverage.json")
+	data1, err := loadJSONFile("sample_coverage.json")
 	if err != nil {
 		fmt.Printf("Error loading JSON: %v\n", err)
 		return
@@ -20,7 +20,7 @@ func demonstrateJsonFunctionality() {
 
 	// Load second JSON file
 	fmt.Println("\nLoading sample_coverage2.json...")
-	data2, err := loadJsonFile("sample_coverage2.json")
+	data2, err := loadJSONFile("sample_coverage2.json")
 	if err != nil {
 		fmt.Printf("Error loading JSON: %v\n", err)
 		return
@@ -93,8 +93,8 @@ func demonstrateJsonFunctionality() {
 	fmt.Println("\n✅ JSON functionality working correctly!")
 }
 
-// loadJsonFile is a helper to load and parse JSON files
-func loadJsonFile(filename string) (*CoverageData, error) {
+// loadJSONFile is a helper to load and parse JSON files.
+func loadJSONFile(filename string) (*CoverageData, error) {
 	jsonData, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file %s: %w", filename, err)
