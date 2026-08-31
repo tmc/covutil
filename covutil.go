@@ -246,7 +246,7 @@
 //			return nil, err
 //		}
 //
-//		// Calculate coverage regressions  
+//		// Calculate coverage regressions
 //		regression, err := covutil.SubtractProfile(baselineMerged.Profile, currentMerged.Profile)
 //		if err != nil {
 //			return nil, err
@@ -369,7 +369,7 @@
 //	if err != nil {
 //		var parseErr *ParseError
 //		if errors.As(err, &parseErr) {
-//			log.Printf("Parse error in %s line %d: %v", 
+//			log.Printf("Parse error in %s line %d: %v",
 //				parseErr.File, parseErr.Line, parseErr.Err)
 //		} else {
 //			log.Printf("Coverage error: %v", err)
@@ -803,14 +803,16 @@ func parseNanos(s string) (int64, error) {
 // FilterByPath returns a new CoverageSet with pods and profiles filtered by package path prefixes.
 func (cs *CoverageSet) FilterByPath(prefixes ...string) (*CoverageSet, error) {
 	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	newSet := &CoverageSet{Pods: make([]*Pod, 0, len(cs.Pods))}
-	for _, pod := range cs.Pods {
+	pods := append([]*Pod(nil), cs.Pods...)
+	cs.mu.RUnlock()
+
+	newSet := &CoverageSet{Pods: make([]*Pod, 0, len(pods))}
+	for _, pod := range pods {
 		filteredProfile, err := filterProfileByPath(pod.Profile, prefixes...)
 		if err != nil {
 			return nil, fmt.Errorf("filtering pod %s: %w", pod.ID, err)
 		}
-		if len(filteredProfile.Meta.Packages) > 0 || len(filteredProfile.Counters) > 0 {
+		if filteredProfile != nil && (len(filteredProfile.Meta.Packages) > 0 || len(filteredProfile.Counters) > 0) {
 			newPod := shallowCopyPod(pod)
 			newPod.Profile = filteredProfile
 			// Recursively filter SubPods if they exist
@@ -831,9 +833,11 @@ func (cs *CoverageSet) FilterByPath(prefixes ...string) (*CoverageSet, error) {
 // FilterByLabel returns a new CoverageSet containing pods that match all provided labels.
 func (cs *CoverageSet) FilterByLabel(matchLabels map[string]string) (*CoverageSet, error) {
 	cs.mu.RLock()
-	defer cs.mu.RUnlock()
+	pods := append([]*Pod(nil), cs.Pods...)
+	cs.mu.RUnlock()
+
 	newSet := &CoverageSet{Pods: make([]*Pod, 0)}
-	for _, pod := range cs.Pods {
+	for _, pod := range pods {
 		matchesAll := true
 		for k, v := range matchLabels {
 			if podLabelVal, ok := pod.Labels[k]; !ok || podLabelVal != v {
