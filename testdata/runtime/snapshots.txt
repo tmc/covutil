@@ -1,0 +1,195 @@
+exec $GO mod edit -replace github.com/tmc/covutil=$ROOT
+
+# Instrument main to initialize runtime coverage, and check the workload counters.
+exec $GO build -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+# Exit-time coverage goes elsewhere; only explicit snapshots are checked.
+mkdir exit
+mkdir snapshots
+env GOCOVERDIR=$WORK/exit
+exec ./probe.exe snapshots
+stdout '^before: A=2 B=0$'
+stdout '^cleared: A=0 B=0$'
+stdout '^after: A=0 B=3$'
+stdout '^writer errors: ok$'
+exists snapshots/meta snapshots/before snapshots/cleared snapshots/after
+
+# A formerly broken build tag must not select an alternate runtime backend.
+exec $GO build -tags=gocoverruntime -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe snapshots
+stdout '^after: A=0 B=3$'
+
+# Uninstrumented programs must report errors rather than empty success.
+exec $GO build -o probe.exe .
+exec ./probe.exe uninstrumented
+stdout '^uninstrumented: errors reported$'
+
+# Metadata works for non-atomic builds, but snapshots and clearing do not.
+exec $GO build -cover -covermode=count -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe non-atomic
+stdout '^non-atomic: errors reported$'
+exec $GO build -cover -covermode=set -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe non-atomic
+stdout '^non-atomic: errors reported$'
+
+-- go.mod --
+module example.com/runtimecoverage
+
+go 1.23.0
+
+require github.com/tmc/covutil v0.0.0
+-- work/work.go --
+package work
+
+func A() int { return 1 }
+func B() int { return 2 }
+-- main.go --
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"example.com/runtimecoverage/work"
+	"github.com/tmc/covutil"
+)
+
+func main() {
+	if err := run(os.Args[1]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(mode string) error {
+	if mode == "child" { work.A(); return nil }
+	if mode == "uninstrumented" || mode == "non-atomic" {
+		var meta bytes.Buffer
+		err := covutil.WriteMetaFileContent(&meta)
+		if mode == "uninstrumented" {
+			if err == nil || meta.Len() != 0 {
+				return fmt.Errorf("uninstrumented metadata: error=%v bytes=%d", err, meta.Len())
+			}
+		} else {
+			if err != nil {
+				return err
+			}
+			if _, err := covutil.LoadMetaFile(&meta, "meta"); err != nil {
+				return err
+			}
+		}
+		var counters bytes.Buffer
+		if err := covutil.WriteCounterFileContent(&counters); err == nil || counters.Len() != 0 {
+			return fmt.Errorf("unsupported counters: error=%v bytes=%d", err, counters.Len())
+		}
+		if err := covutil.ClearCoverageCounters(); err == nil {
+			return fmt.Errorf("unsupported clear returned nil")
+		}
+		fmt.Println(mode + ": errors reported")
+		return nil
+	}
+
+	var meta bytes.Buffer
+	if err := covutil.WriteMetaFileContent(&meta); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(mode, "meta"), meta.Bytes(), 0666); err != nil {
+		return err
+	}
+	mf, err := covutil.LoadMetaFile(&meta, "meta")
+	if err != nil {
+		return err
+	}
+	if mf.FileHash == [16]byte{} || len(mf.Packages) != 2 {
+		return fmt.Errorf("unexpected metadata: %+v", mf)
+	}
+	found := false
+	for _, pkg := range mf.Packages {
+		if pkg.Path == "example.com/runtimecoverage/work" {
+			found = len(pkg.Functions) == 2 && pkg.Functions[0].FuncName == "A" && pkg.Functions[1].FuncName == "B"
+		}
+	}
+	if !found {
+		return fmt.Errorf("want metadata for work.A and work.B")
+	}
+	work.A()
+	work.A()
+	if err := snapshot(mode, "before", mf, 2, 0); err != nil {
+		return err
+	}
+	if err := covutil.ClearCoverageCounters(); err != nil {
+		return err
+	}
+	if err := snapshot(mode, "cleared", mf, 0, 0); err != nil {
+		return err
+	}
+	work.B()
+	work.B()
+	work.B()
+	if err := snapshot(mode, "after", mf, 0, 3); err != nil {
+		return err
+	}
+	for _, fn := range []func(io.Writer) error{covutil.WriteMetaFileContent, covutil.WriteCounterFileContent} {
+		if err := fn(nil); err == nil {
+			return fmt.Errorf("nil writer returned nil")
+		}
+		w := new(failingWriter)
+		if err := fn(w); err == nil || !strings.Contains(err.Error(), "write failure") || !w.called {
+			return fmt.Errorf("failing writer: called=%v error=%v", w.called, err)
+		}
+	}
+	fmt.Println("writer errors: ok")
+	return nil
+}
+
+func snapshot(dir, name string, mf *covutil.MetaFile, wantA, wantB uint32) error {
+	var data bytes.Buffer
+	if err := covutil.WriteCounterFileContent(&data); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data.Bytes(), 0666); err != nil {
+		return err
+	}
+	cf, err := covutil.LoadCounterFile(&data, name)
+	if err != nil {
+		return err
+	}
+	if cf.MetaFileHash != mf.FileHash || len(cf.Segments) != 1 {
+		return fmt.Errorf("%s: metadata identity or segment count mismatch", name)
+	}
+	counts := map[string]uint32{"A": 0, "B": 0}
+	seen := make(map[string]bool)
+	for _, f := range cf.Segments[0].Functions {
+		if int(f.PackageIndex) >= len(mf.Packages) {
+			return fmt.Errorf("%s: invalid package index: %d", name, f.PackageIndex)
+		}
+		pkg := mf.Packages[f.PackageIndex]
+		if pkg.Path != "example.com/runtimecoverage/work" {
+			continue
+		}
+		if int(f.FunctionIndex) >= len(pkg.Functions) || len(f.Counts) != 1 {
+			return fmt.Errorf("%s: invalid function counters: %+v", name, f)
+		}
+		fn := pkg.Functions[f.FunctionIndex].FuncName
+		if _, ok := counts[fn]; !ok || seen[fn] {
+			return fmt.Errorf("%s: unexpected or duplicate function %q", name, fn)
+		}
+		seen[fn] = true
+		counts[fn] = f.Counts[0]
+	}
+	if counts["A"] != wantA || counts["B"] != wantB {
+		return fmt.Errorf("%s: got %v, want A=%d B=%d", name, counts, wantA, wantB)
+	}
+	fmt.Printf("%s: A=%d B=%d\n", name, counts["A"], counts["B"])
+	return nil
+}
+
+type failingWriter struct { called bool }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.called = true
+	return 0, fmt.Errorf("write failure")
+}

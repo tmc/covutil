@@ -446,7 +446,6 @@ import (
 	"github.com/tmc/covutil/coverage"
 
 	// Internal stubs (representing the existing library)
-	icfile "github.com/tmc/covutil/internal/coverage/cfile"
 	icformat "github.com/tmc/covutil/internal/coverage/cformat"
 	icmerge "github.com/tmc/covutil/internal/coverage/cmerge"
 	ipods "github.com/tmc/covutil/internal/coverage/pods"
@@ -2112,11 +2111,6 @@ func WriteCoverageSetToDirectory(baseDirPath string, set *CoverageSet) error {
 
 	return nil
 }
-
-// --- Runtime Data Emission ---
-func WriteMetaFileContent(w io.Writer) error    { return icfile.WriteMeta(w) }
-func WriteCounterFileContent(w io.Writer) error { return icfile.WriteCounters(w) }
-func ClearCoverageCounters() error              { return icfile.ClearCounters() }
 
 // writeBinaryMetaFile writes a MetaFile to a writer in Go's binary covmeta format
 func writeBinaryMetaFile(w io.Writer, meta *MetaFile) error {
