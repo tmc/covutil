@@ -171,7 +171,7 @@ scripttest://TestExample/test.txt:5.1,5.25 1 0
 		"mode: set",
 		"github.com/example/pkg1/file1.go",
 		"github.com/example/pkg2/file2.go",
-		"scripttest://TestExample/test.txt",
+		"TestExample_test.txt:1.1,1.20 1 1",
 	}
 
 	for _, expected := range expectedContent {

@@ -1,0 +1,334 @@
+exec $GO mod edit -replace github.com/tmc/covutil=$ROOT
+
+# Instrument main to initialize runtime coverage, and check the workload counters.
+exec $GO build -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+# Exit-time coverage goes elsewhere; only explicit snapshots are checked.
+mkdir exit
+mkdir snapshots
+env GOCOVERDIR=$WORK/exit
+exec ./probe.exe snapshots
+stdout '^before: A=2 B=0$'
+stdout '^cleared: A=0 B=0$'
+stdout '^after: A=0 B=3$'
+stdout '^writer errors: ok$'
+exists snapshots/meta snapshots/before snapshots/cleared snapshots/after
+
+# The generated overlay must apply to this toolchain and initialize coverage in tests.
+exec $GO build -o covoverlay.exe github.com/tmc/covutil/cmd/covoverlay
+exec ./covoverlay.exe -o overlay
+# Downloaded toolchains live in the default module cache; keep this build cache separate.
+mkdir modcache
+env GOMODCACHE=$WORK/modcache
+! exec $GO test -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -run=TestSnapshots -count=1 .
+stdout 'no meta-data available'
+exec $GO test -overlay=$WORK/overlay/overlay.json -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -run=TestSnapshots -count=1 -v .
+stdout '^before: A=2 B=0$'
+stdout '^cleared: A=0 B=0$'
+stdout '^after: A=0 B=3$'
+
+# The testing overlay collects distinct parent and child pods, including failed children.
+exec $GO build -o plain.exe .
+exec $GO build -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -o child.exe ./cmd/child
+mkdir integration
+exec $GO test -overlay=$WORK/overlay/overlay.json -tags=covoverlay -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -run=TestIntegration -count=1 -v .
+stdout 'parent A=1 B=0; children A=1 B=2'
+exec $GO test -overlay=$WORK/overlay/overlay.json -tags=covoverlay -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -run=TestRuntimeHelpers -count=1 -v .
+stdout 'runtime helpers: ok'
+
+# Unknown toolchain hook shapes must fail without publishing a configuration.
+! exec ./covoverlay.exe -goroot=$WORK/unknown -o rejected
+stderr 'unsupported runtime/coverage initHook'
+! exists rejected/overlay.json
+
+# A formerly broken build tag must not select an alternate runtime backend.
+exec $GO build -tags=gocoverruntime -cover -covermode=atomic -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe snapshots
+stdout '^after: A=0 B=3$'
+
+# Uninstrumented programs must report errors rather than empty success.
+exec $GO build -o probe.exe .
+exec ./probe.exe uninstrumented
+stdout '^uninstrumented: errors reported$'
+
+# Metadata works for non-atomic builds, but snapshots and clearing do not.
+exec $GO build -cover -covermode=count -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe non-atomic
+stdout '^non-atomic: errors reported$'
+exec $GO build -cover -covermode=set -coverpkg=example.com/runtimecoverage/... -o probe.exe .
+exec ./probe.exe non-atomic
+stdout '^non-atomic: errors reported$'
+
+-- go.mod --
+module example.com/runtimecoverage
+
+go 1.23.0
+
+require github.com/tmc/covutil v0.0.0
+-- work/work.go --
+package work
+
+func A() int { return 1 }
+func B() int { return 2 }
+-- main.go --
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"example.com/runtimecoverage/work"
+	"github.com/tmc/covutil"
+)
+
+func main() {
+	if err := run(os.Args[1]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(mode string) error {
+	if mode == "child" { work.A(); return nil }
+	if mode == "uninstrumented" || mode == "non-atomic" {
+		var meta bytes.Buffer
+		err := covutil.WriteMetaFileContent(&meta)
+		if mode == "uninstrumented" {
+			if err == nil || meta.Len() != 0 {
+				return fmt.Errorf("uninstrumented metadata: error=%v bytes=%d", err, meta.Len())
+			}
+		} else {
+			if err != nil {
+				return err
+			}
+			if _, err := covutil.LoadMetaFile(&meta, "meta"); err != nil {
+				return err
+			}
+		}
+		var counters bytes.Buffer
+		if err := covutil.WriteCounterFileContent(&counters); err == nil || counters.Len() != 0 {
+			return fmt.Errorf("unsupported counters: error=%v bytes=%d", err, counters.Len())
+		}
+		if err := covutil.ClearCoverageCounters(); err == nil {
+			return fmt.Errorf("unsupported clear returned nil")
+		}
+		fmt.Println(mode + ": errors reported")
+		return nil
+	}
+
+	var meta bytes.Buffer
+	if err := covutil.WriteMetaFileContent(&meta); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(mode, "meta"), meta.Bytes(), 0666); err != nil {
+		return err
+	}
+	mf, err := covutil.LoadMetaFile(&meta, "meta")
+	if err != nil {
+		return err
+	}
+	if mf.FileHash == [16]byte{} || len(mf.Packages) != 2 {
+		return fmt.Errorf("unexpected metadata: %+v", mf)
+	}
+	found := false
+	for _, pkg := range mf.Packages {
+		if pkg.Path == "example.com/runtimecoverage/work" {
+			found = len(pkg.Functions) == 2 && pkg.Functions[0].FuncName == "A" && pkg.Functions[1].FuncName == "B"
+		}
+	}
+	if !found {
+		return fmt.Errorf("want metadata for work.A and work.B")
+	}
+	work.A()
+	work.A()
+	if err := snapshot(mode, "before", mf, 2, 0); err != nil {
+		return err
+	}
+	if err := covutil.ClearCoverageCounters(); err != nil {
+		return err
+	}
+	if err := snapshot(mode, "cleared", mf, 0, 0); err != nil {
+		return err
+	}
+	work.B()
+	work.B()
+	work.B()
+	if err := snapshot(mode, "after", mf, 0, 3); err != nil {
+		return err
+	}
+	for _, fn := range []func(io.Writer) error{covutil.WriteMetaFileContent, covutil.WriteCounterFileContent} {
+		if err := fn(nil); err == nil {
+			return fmt.Errorf("nil writer returned nil")
+		}
+		w := new(failingWriter)
+		if err := fn(w); err == nil || !strings.Contains(err.Error(), "write failure") || !w.called {
+			return fmt.Errorf("failing writer: called=%v error=%v", w.called, err)
+		}
+	}
+	fmt.Println("writer errors: ok")
+	return nil
+}
+
+func snapshot(dir, name string, mf *covutil.MetaFile, wantA, wantB uint32) error {
+	var data bytes.Buffer
+	if err := covutil.WriteCounterFileContent(&data); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data.Bytes(), 0666); err != nil {
+		return err
+	}
+	cf, err := covutil.LoadCounterFile(&data, name)
+	if err != nil {
+		return err
+	}
+	if cf.MetaFileHash != mf.FileHash || len(cf.Segments) != 1 {
+		return fmt.Errorf("%s: metadata identity or segment count mismatch", name)
+	}
+	counts := map[string]uint32{"A": 0, "B": 0}
+	seen := make(map[string]bool)
+	for _, f := range cf.Segments[0].Functions {
+		if int(f.PackageIndex) >= len(mf.Packages) {
+			return fmt.Errorf("%s: invalid package index: %d", name, f.PackageIndex)
+		}
+		pkg := mf.Packages[f.PackageIndex]
+		if pkg.Path != "example.com/runtimecoverage/work" {
+			continue
+		}
+		if int(f.FunctionIndex) >= len(pkg.Functions) || len(f.Counts) != 1 {
+			return fmt.Errorf("%s: invalid function counters: %+v", name, f)
+		}
+		fn := pkg.Functions[f.FunctionIndex].FuncName
+		if _, ok := counts[fn]; !ok || seen[fn] {
+			return fmt.Errorf("%s: unexpected or duplicate function %q", name, fn)
+		}
+		seen[fn] = true
+		counts[fn] = f.Counts[0]
+	}
+	if counts["A"] != wantA || counts["B"] != wantB {
+		return fmt.Errorf("%s: got %v, want A=%d B=%d", name, counts, wantA, wantB)
+	}
+	fmt.Printf("%s: A=%d B=%d\n", name, counts["A"], counts["B"])
+	return nil
+}
+
+type failingWriter struct { called bool }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.called = true
+	return 0, fmt.Errorf("write failure")
+}
+
+-- main_test.go --
+package main
+
+import "testing"
+
+func TestSnapshots(t *testing.T) {
+ if err := run("snapshots"); err != nil { t.Fatal(err) }
+}
+
+-- unknown/src/runtime/coverage/coverage.go --
+package coverage
+func initHook(istest bool) { panic("changed upstream") }
+-- overlay_test.go --
+//go:build covoverlay
+
+package main
+
+import (
+ "bytes"
+ "fmt"
+ "os"
+ "path/filepath"
+ "runtime/coverage"
+ "strings"
+ "testing"
+
+ "example.com/runtimecoverage/work"
+ "github.com/tmc/covutil"
+)
+
+func TestIntegration(t *testing.T) {
+ root, err := os.Getwd()
+ if err != nil { t.Fatal(err) }
+ parent := filepath.Join(root, "integration")
+ t.Setenv("GOCOVERDIR", parent)
+ var meta bytes.Buffer
+ if err := covutil.WriteMetaFileContent(&meta); err != nil { t.Fatal(err) }
+ mf, err := covutil.LoadMetaFile(&meta, "parent")
+ if err != nil { t.Fatal(err) }
+ if err := covutil.ClearCoverageCounters(); err != nil { t.Fatal(err) }
+ var dir string
+ t.RunWithIntegrationCoverage("children", func(sub *testing.T) {
+  dir = os.Getenv("GOCOVERDIR")
+  if dir == parent || !coverage.IsIntegrationMode() { sub.Fatal("subtest environment not isolated") }
+  work.A()
+  if err := sub.ExecuteBinaryWithCoverage(filepath.Join(root, "child.exe")); err != nil { sub.Fatal(err) }
+  if err := sub.ExecuteBinaryWithCoverage(filepath.Join(root, "child.exe"), "fail"); err == nil { sub.Fatal("failed child returned nil") }
+  if err := sub.ExecuteBinaryWithCoverage(filepath.Join(root, "plain.exe"), "child"); err == nil || !strings.Contains(err.Error(), "no complete coverage pod") { sub.Fatalf("uninstrumented child: %v", err) }
+ })
+ if os.Getenv("GOCOVERDIR") != parent { t.Fatal("subtest environment not restored") }
+ set, err := covutil.LoadCoverageSet(os.DirFS(dir))
+ if err != nil { t.Fatal(err) }
+ if len(set.Pods) != 2 { t.Fatalf("got %d pods, want parent and child binaries", len(set.Pods)) }
+ var foundParent bool
+ for _, pod := range set.Pods {
+  wantA, wantB := uint32(1), uint32(2)
+  if pod.Profile.Meta.FileHash == mf.FileHash { foundParent = true; wantB = 0 }
+  for name, want := range map[string]uint32{"A": wantA, "B": wantB} {
+   counts := pod.Profile.Counters[covutil.PkgFuncKey{PkgPath: "example.com/runtimecoverage/work", FuncName: name}]
+   var got uint32
+   for _, count := range counts { got += count }
+   if got != want { t.Fatalf("%s counts=%v want %d", name, counts, want) }
+  }
+ }
+ if !foundParent { t.Fatal("parent metadata identity missing") }
+ fmt.Println("parent A=1 B=0; children A=1 B=2")
+}
+
+func TestRuntimeHelpers(t *testing.T) {
+ t.Setenv("GOCOVERDIR", "")
+ if err := coverage.ForceWriteCoverageData(); err == nil { t.Fatal("missing directory returned nil") }
+ if _, err := coverage.GetNewCoverageFiles(); err == nil { t.Fatal("missing directory returned nil") }
+ if err := t.ExecuteBinaryWithCoverage("missing"); err == nil { t.Fatal("missing GOCOVERDIR returned nil") }
+ dir := t.TempDir()
+ t.Setenv("GOCOVERDIR", dir)
+ t.Setenv("GO_INTEGRATION_COVERAGE", "1")
+ if !coverage.IsIntegrationMode() { t.Fatal("integration mode not set") }
+ files, err := coverage.GetNewCoverageFiles()
+ if err != nil || len(files) != 0 { t.Fatalf("initial files=%v err=%v", files, err) }
+ work.A()
+ if err := coverage.ForceWriteCoverageData(); err != nil { t.Fatal(err) }
+ files, err = coverage.GetNewCoverageFiles()
+ if err != nil || len(files) != 2 { t.Fatalf("snapshot files=%v err=%v", files, err) }
+ set, err := covutil.LoadCoverageSet(os.DirFS(dir))
+ if err != nil || len(set.Pods) != 1 { t.Fatalf("snapshot set=%v err=%v", set, err) }
+ counts := set.Pods[0].Profile.Counters[covutil.PkgFuncKey{PkgPath: "example.com/runtimecoverage/work", FuncName: "A"}]
+ if len(counts) != 1 || counts[0] != 1 { t.Fatalf("snapshot A=%v", counts) }
+ t.Setenv("GOCOVERDIR", filepath.Join(dir, "missing"))
+ if err := coverage.ForceWriteCoverageData(); err == nil { t.Fatal("nonexistent directory returned nil") }
+ if _, err := coverage.GetNewCoverageFiles(); err == nil { t.Fatal("nonexistent directory returned nil") }
+ fmt.Println("runtime helpers: ok")
+}
+
+-- cmd/child/main.go --
+package main
+
+import (
+ "fmt"
+ "os"
+ "example.com/runtimecoverage/work"
+)
+
+func main() {
+ if len(os.Args) > 1 && os.Args[1] == "fail" {
+  work.B()
+  work.B()
+  fmt.Fprintln(os.Stderr, "expected child failure")
+  os.Exit(1)
+ }
+ work.A()
+}

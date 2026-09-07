@@ -60,7 +60,7 @@ Check for any new internal package dependencies that may have been introduced:
 go build ./...
 ```
 
-If new internal packages are referenced, create stub implementations in `internal/runtime/` or find suitable standard library replacements.
+Use public standard library APIs for runtime services. Do not restore `internal/coverage/cfile`: its copied runtime state cannot observe the running program. Remove that directory after a subtree update; runtime emission is implemented in `runtime.go` through `runtime/coverage`. Keep the coverage encoders and decoders used for files on disk.
 
 ### 5. Update Public API
 
@@ -89,13 +89,13 @@ If you encounter import path errors after an update:
 
 1. Use `fiximports` with the appropriate rewrite rules
 2. Check for new internal package dependencies
-3. Ensure overlay files in `internal/testprogram/overlays/` use correct import paths
+3. Regenerate runtime/testing overlays with `cmd/covoverlay` for the active toolchain
 
 ### Build Failures
 
 Common issues after upstream updates:
 
-1. **New internal dependencies**: Create stub implementations or find standard library alternatives
+1. **New internal dependencies**: Use public standard library alternatives; do not stub runtime state
 2. **API changes**: Update the public `coverage/package.go` to match new internal APIs
 3. **Test failures**: May require updating test data or test expectations
 
@@ -111,9 +111,13 @@ If git subtree commands fail:
 
 After each update, review these files for potential manual fixes:
 
-- `internal/coverage/cfile/hooks.go` - Uses our custom exithook implementation
-- `internal/testprogram/overlays/runtime/coverage/coverage.go` - May need import path fixes
+- `internal/coverage/cfile/` - Remove if restored by the update; runtime emission uses the standard library
+- `runtime.go` - Public runtime coverage wrappers
+- `cmd/covoverlay/` - Validate generated overlays against the updated toolchain
 - `coverage/package.go` - Public API re-exports may need updates
+- `internal/coverage/slicereader`, `stringtab`, and `decodemeta` - Retain checked reads, overflow checks, allocation bounds, and error propagation for file input
+- `internal/coverage/decodecounter` - Retain file/segment bounds and the constructor's first-segment accounting
+- `malformed_meta_test.go` and decoder corpus tests - Run these after importing upstream changes; fuzz with populated metadata and counter seeds
 
 ## Documentation
 

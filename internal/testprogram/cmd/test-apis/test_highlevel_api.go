@@ -18,7 +18,7 @@ func main() {
 	if _, err := os.Stat("covdata_simple"); err == nil {
 		fsys := os.DirFS("covdata_simple")
 		var err error
-		coverageSet, err = covutil.LoadCoverageSetFromFS(fsys, ".")
+		coverageSet, err = covutil.LoadCoverageSet(fsys)
 		if err != nil {
 			fmt.Printf("Error reading coverage data: %v\n", err)
 		} else {
@@ -52,12 +52,12 @@ func main() {
 		pod = &covutil.Pod{
 			ID: "synthetic-test-pod",
 			Profile: &covutil.Profile{
-				Meta: templatePod.Profile.Meta, // Use real meta structure
+				Meta:     templatePod.Profile.Meta, // Use real meta structure
 				Counters: make(map[covutil.PkgFuncKey][]uint32),
 				Args:     make(map[string]string),
 			},
 			Labels: map[string]string{
-				"type": "synthetic",
+				"type":   "synthetic",
 				"source": "high-level-api-test",
 			},
 			Timestamp: time.Now(),
@@ -65,10 +65,16 @@ func main() {
 
 		// Add synthetic counter data based on real functions
 		for _, pkg := range templatePod.Profile.Meta.Packages {
-			for _, fn := range pkg.Functions {
-				key := covutil.PkgFuncKey{PkgPath: pkg.Path, FuncName: fn.FuncName}
+			keys := pkg.FunctionKeys()
+			for fi, fn := range pkg.Functions {
+				key := keys[fi]
 				// Create synthetic counters with same length as units
-				counters := make([]uint32, len(fn.Units))
+				n, err := fn.NumCounters(pod.Profile.Meta.Granularity)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				counters := make([]uint32, n)
 				for i := range counters {
 					counters[i] = uint32(i + 1) // Some synthetic data
 				}
@@ -93,9 +99,9 @@ func main() {
 			ID: "synthetic-test-pod",
 			Profile: &covutil.Profile{
 				Meta: covutil.MetaFile{
-					FilePath: "test.meta",
-					FileHash: fileHash,
-					Mode:     covutil.ModeSet,
+					FilePath:    "test.meta",
+					FileHash:    fileHash,
+					Mode:        covutil.ModeSet,
 					Granularity: covutil.GranularityBlock,
 					Packages: []covutil.PackageMeta{
 						{
@@ -118,7 +124,7 @@ func main() {
 		}
 
 		// Add fallback counter data
-		pod.Profile.Counters[covutil.PkgFuncKey{PkgPath: "github.com/example/testpackage", FuncName: "TestFunction1"}] = []uint32{1, 2, 0}
+		pod.Profile.Counters[covutil.PkgFuncKey{PkgPath: "github.com/example/testpackage", FuncName: "TestFunction1"}] = []uint32{1}
 	}
 
 	fmt.Printf("✓ Created synthetic coverage pod with %d packages\n", len(pod.Profile.Meta.Packages))
@@ -133,7 +139,7 @@ func main() {
 		// Test reading it back
 		fmt.Println("\n4. Reading synthetic coverage data back...")
 		fsys := os.DirFS("test_synthetic_output")
-		readBack, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+		readBack, err := covutil.LoadCoverageSet(fsys)
 		if err != nil {
 			fmt.Printf("Error reading back synthetic coverage: %v\n", err)
 		} else {

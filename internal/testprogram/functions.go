@@ -10,14 +10,14 @@ import (
 // parseCoverageDirectory parses coverage from a directory
 func parseCoverageDirectory(dir string) {
 	fmt.Printf("Parsing coverage data from directory: %s\n", dir)
-	
+
 	// Use the updated coverage parser functionality
 	data, err := ParseCoverageFromDirectory(dir)
 	if err != nil {
 		fmt.Printf("Error parsing coverage data: %v\n", err)
 		return
 	}
-	
+
 	fmt.Printf("✓ Successfully parsed coverage data\n")
 	if data.Pod != nil {
 		fmt.Printf("Pod ID: %s\n", data.Pod.ID)
@@ -31,20 +31,20 @@ func parseCoverageDirectory(dir string) {
 // analyzeFormats analyzes different coverage file formats
 func analyzeFormats() {
 	fmt.Println("Analyzing coverage file formats...")
-	
+
 	// This would analyze different format types
 	testDirs := []string{"covdata_simple", "covdata_debug", "covdata"}
-	
+
 	for _, dir := range testDirs {
 		fmt.Printf("\n--- Analyzing directory: %s ---\n", dir)
-		
+
 		fsys := os.DirFS(dir)
-		coverageSet, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+		coverageSet, err := covutil.LoadCoverageSet(fsys)
 		if err != nil {
 			fmt.Printf("Error loading coverage set: %v\n", err)
 			continue
 		}
-		
+
 		fmt.Printf("Found %d pods\n", len(coverageSet.Pods))
 		for i, pod := range coverageSet.Pods {
 			fmt.Printf("  Pod %d: %s\n", i, pod.ID)
@@ -58,14 +58,14 @@ func analyzeFormats() {
 // simpleTestMain runs simple test functionality
 func simpleTestMain() {
 	fmt.Println("Running simple test main functionality...")
-	
+
 	// Create a simple synthetic pod for testing
 	pod := &covutil.Pod{
 		ID: "simple-test-pod",
 		Profile: &covutil.Profile{
 			Meta: covutil.MetaFile{
-				FilePath: "simple_test.meta",
-				Mode:     covutil.ModeSet,
+				FilePath:    "simple_test.meta",
+				Mode:        covutil.ModeSet,
 				Granularity: covutil.GranularityBlock,
 				Packages: []covutil.PackageMeta{
 					{
@@ -85,11 +85,11 @@ func simpleTestMain() {
 			Counters: make(map[covutil.PkgFuncKey][]uint32),
 		},
 	}
-	
+
 	// Add counter data
 	key := covutil.PkgFuncKey{PkgPath: "example.com/simple", FuncName: "SimpleFunction"}
 	pod.Profile.Counters[key] = []uint32{1}
-	
+
 	fmt.Printf("✓ Created simple test pod with ID: %s\n", pod.ID)
 	fmt.Printf("  Package: %s\n", pod.Profile.Meta.Packages[0].Path)
 	fmt.Printf("  Functions: %d\n", len(pod.Profile.Meta.Packages[0].Functions))
@@ -108,7 +108,7 @@ func displayBasicInfo() {
 		if _, err := os.Stat(dir); err == nil {
 			fmt.Printf("\n--- Directory: %s ---\n", dir)
 			fsys := os.DirFS(dir)
-			coverageSet, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+			coverageSet, err := covutil.LoadCoverageSet(fsys)
 			if err != nil {
 				fmt.Printf("Error reading coverage data: %v\n", err)
 				continue

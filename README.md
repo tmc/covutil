@@ -37,6 +37,37 @@ go install github.com/tmc/covutil/cmd/covcompare@latest
 go install github.com/tmc/covutil/cmd/covdiff@latest
 ```
 
+## Runtime snapshots and test overlays
+
+For a program built with `go build -cover -covermode=atomic`, use
+`WriteMetaFileContent`, `WriteCounterFileContent`, and `ClearCoverageCounters`
+to capture coverage and reset counters between measurement intervals. These
+functions use the running Go toolchain's `runtime/coverage` implementation.
+Errors from unavailable instrumentation or unsupported modes are returned.
+Counters are process-wide; serialize intervals when attributing a workload.
+
+Ordinary `go test -cover` may not initialize metadata early enough for these
+APIs. [covoverlay](cmd/covoverlay/README.md) generates a toolchain-specific overlay
+for runtime snapshots inside tests and collection of separate child-process pods.
+It retains Go's exit hooks and does not modify the Go installation. Child pods
+remain separate from the percentage printed by `go test`.
+
+Covutil retains Go's vendored binary-format code for reading, merging, formatting,
+and writing arbitrary profiles, including synthetic coverage. Use
+`WriteProfileToDirectory` to write a complete metadata/counter pair; do not sum
+repeated cumulative snapshots as if they represented independent executions.
+
+Profile counter keys distinguish repeated function names with an `Instance`
+number. Use `pkg.FunctionKeys()` to obtain keys in metadata order, including
+multiple `init` functions. Keys are relative to that metadata; preserve function
+order when transforming a package. Profile operations reject incompatible
+metadata or invalid counter lengths. Missing counter entries represent zero
+executions, and additions saturate at the maximum `uint32` value.
+
+Function-level profiles retain one counter per function when loaded, written,
+merged, intersected, or subtracted. Block reports and coverage trees require
+block-level profiles; function counters cannot establish which branches ran.
+
 ## Quick Start
 
 ### 1. Install covutil

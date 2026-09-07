@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tmc/covutil"
+
 	"rsc.io/script"
 	"rsc.io/script/scripttest"
 )
@@ -16,7 +18,7 @@ import (
 // TestEnhancedIntegrationCoverage tests multi-level binary execution with Go tools
 func TestEnhancedIntegrationCoverage(t *testing.T) {
 	// Enable integration coverage mode
-	os.Setenv("GO_INTEGRATION_COVERAGE", "1")
+	t.Setenv("GO_INTEGRATION_COVERAGE", "1")
 
 	// Display current coverage configuration
 	displayCoverageConfiguration(t)
@@ -25,7 +27,7 @@ func TestEnhancedIntegrationCoverage(t *testing.T) {
 	coverageDir := os.Getenv("GOCOVERDIR")
 	if coverageDir == "" {
 		coverageDir = t.TempDir()
-		os.Setenv("GOCOVERDIR", coverageDir)
+		t.Setenv("GOCOVERDIR", coverageDir)
 	}
 	t.Logf("Coverage data will be collected in: %s", coverageDir)
 
@@ -50,8 +52,7 @@ func TestEnhancedIntegrationCoverage(t *testing.T) {
 		if err := os.MkdirAll(testCoverDir, 0755); err != nil {
 			subT.Fatalf("Failed to create coverage directory: %v", err)
 		}
-		os.Setenv("GOCOVERDIR", testCoverDir)
-		defer os.Setenv("GOCOVERDIR", coverageDir)
+		subT.Setenv("GOCOVERDIR", testCoverDir)
 
 		// Create scripttest engine with enhanced commands
 		engine := &script.Engine{
@@ -62,7 +63,13 @@ func TestEnhancedIntegrationCoverage(t *testing.T) {
 		// Create script state with curated PATH
 		ctx := context.Background()
 		workDir := subT.TempDir()
+		if err := os.WriteFile(filepath.Join(workDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0644); err != nil {
+			subT.Fatal(err)
+		}
 		env := []string{
+			"HOME=" + os.Getenv("HOME"),
+			"TMPDIR=" + os.Getenv("TMPDIR"),
+			"GOWORK=off",
 			"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 			"GOCOVERDIR=" + testCoverDir,
 			"GO_INTEGRATION_COVERAGE=1",
@@ -83,7 +90,8 @@ exec go mod init testproject
 exec go mod tidy
 
 # Create a simple Go file using our binaries to generate content
-main-tool tool build > build.log
+main-tool tool build
+cp stdout build.log
 exec cat build.log
 
 # Use Go tools to format and check the created content
@@ -128,8 +136,7 @@ go-tool test -v -run=TestNothing .
 		if err := os.MkdirAll(testCoverDir, 0755); err != nil {
 			subT.Fatalf("Failed to create coverage directory: %v", err)
 		}
-		os.Setenv("GOCOVERDIR", testCoverDir)
-		defer os.Setenv("GOCOVERDIR", coverageDir)
+		subT.Setenv("GOCOVERDIR", testCoverDir)
 
 		env := append(os.Environ(),
 			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -161,8 +168,7 @@ go-tool test -v -run=TestNothing .
 		if err := os.MkdirAll(testCoverDir, 0755); err != nil {
 			subT.Fatalf("Failed to create coverage directory: %v", err)
 		}
-		os.Setenv("GOCOVERDIR", testCoverDir)
-		defer os.Setenv("GOCOVERDIR", coverageDir)
+		subT.Setenv("GOCOVERDIR", testCoverDir)
 
 		engine := &script.Engine{
 			Cmds:  createEnhancedCommands(binDir),
@@ -171,6 +177,9 @@ go-tool test -v -run=TestNothing .
 
 		ctx := context.Background()
 		workDir := subT.TempDir()
+		if err := os.WriteFile(filepath.Join(workDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0644); err != nil {
+			subT.Fatal(err)
+		}
 		env := append(os.Environ(),
 			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"GOCOVERDIR="+testCoverDir,
@@ -251,8 +260,7 @@ func setupCuratedPath(t *testing.T) string {
 	}
 
 	if err := buildGoToolsInline(t, binDir); err != nil {
-		t.Logf("Warning: Failed to build Go tools: %v", err)
-		// Continue without Go tools if they fail to build
+		t.Fatalf("build Go tools: %v", err)
 	}
 
 	t.Logf("Curated PATH setup complete with %d binaries", countBinaries(binDir))
@@ -266,6 +274,17 @@ func buildTestBinariesInline(t *testing.T, binDir string) error {
 
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		return fmt.Errorf("failed to create bin directory: %w", err)
+	}
+
+	var overlay string
+	mode := os.Getenv("COVERAGE_COLLECTION_MODE")
+	if mode == "overlay" || mode == "both" {
+		dir := filepath.Join(binDir, "overlay")
+		cmd := exec.Command("go", "run", "github.com/tmc/covutil/cmd/covoverlay", "-o", dir)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("generate overlay: %w\n%s", err, output)
+		}
+		overlay = filepath.Join(dir, "overlay.json")
 	}
 
 	binaries := []struct {
@@ -289,9 +308,17 @@ func buildTestBinariesInline(t *testing.T, binDir string) error {
 
 		t.Logf("Building %s from %s", binary.name, srcPath)
 
-		cmd := exec.Command("go", "build", "-cover", "-o", binaryPath, srcPath)
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("failed to build %s: %w", binary.name, err)
+		args := []string{"build", "-cover", "-covermode=atomic", "-o", binaryPath}
+		if overlay != "" {
+			args = append(args, "-overlay="+overlay)
+		}
+		args = append(args, srcPath)
+		cmd := exec.Command("go", args...)
+		if overlay != "" {
+			cmd.Env = append(os.Environ(), "GOMODCACHE="+filepath.Join(binDir, "modcache"))
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("build covered %s: %w\n%s", binary.name, err, output)
 		}
 	}
 
@@ -326,15 +353,9 @@ func buildGoToolsInline(t *testing.T, binDir string) error {
 
 		t.Logf("Building Go tool %s from %s", tool.name, srcPath)
 
-		// Try to build with coverage, fallback without if it fails
 		cmd := exec.Command("go", "build", "-cover", "-o", binaryPath, srcPath)
-		if err := cmd.Run(); err != nil {
-			t.Logf("Building %s without coverage (coverage build failed)", tool.name)
-			cmd = exec.Command("go", "build", "-o", binaryPath, srcPath)
-			if err := cmd.Run(); err != nil {
-				t.Logf("Warning: failed to build %s: %v", tool.name, err)
-				continue
-			}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("build covered %s: %w\n%s", tool.name, err, output)
 		}
 	}
 
@@ -461,8 +482,23 @@ func verifyCoverageFiles(t *testing.T, coverageDir, testName string) {
 		}
 	}
 
-	if len(metaFiles) == 0 && len(counterFiles) == 0 {
-		t.Logf("Warning: No coverage files found for test %s", testName)
+	if len(metaFiles) == 0 || len(counterFiles) == 0 {
+		t.Fatalf("%s produced no complete coverage pod", testName)
+	}
+	set, err := covutil.LoadCoverageSet(os.DirFS(coverageDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var executed bool
+	for _, pod := range set.Pods {
+		for _, counts := range pod.Profile.Counters {
+			for _, count := range counts {
+				executed = executed || count > 0
+			}
+		}
+	}
+	if !executed {
+		t.Fatalf("%s has no decoded executed counters", testName)
 	}
 }
 
@@ -512,65 +548,11 @@ func verifyComprehensiveCoverage(t *testing.T, coverageDir string) {
 	}
 }
 
-// collectIntegrationCoverageData manually collects coverage data from temporary directories
-// This is our scripttest harness-based approach to coverage collection
+// collectIntegrationCoverageData validates the retained subtree without copying
+// counters into a second directory, which would count the same execution twice.
 func collectIntegrationCoverageData(t *testing.T, testCoverDir, mainCoverDir string) {
-	if !strings.Contains(os.Getenv("GO_INTEGRATION_COVERAGE"), "1") {
-		return
-	}
-
-	// Check coverage collection mode
-	mode := strings.ToLower(os.Getenv("COVERAGE_COLLECTION_MODE"))
-	if mode == "" {
-		mode = "auto"
-	}
-
-	// Skip harness collection if mode is overlay-only
-	if mode == "overlay" {
-		t.Logf("Skipping harness collection (mode=%s)", mode)
-		return
-	}
-
-	t.Logf("Collecting integration coverage data from %s to %s", testCoverDir, mainCoverDir)
-
-	// Ensure main coverage directory exists
-	if err := os.MkdirAll(mainCoverDir, 0755); err != nil {
-		t.Logf("Failed to create main coverage directory: %v", err)
-		return
-	}
-
-	// Find all coverage files in the test coverage directory
-	err := filepath.Walk(testCoverDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		if info.IsDir() {
-			return nil
-		}
-
-		// Copy coverage files (covmeta.* and covcounters.*)
-		if strings.HasPrefix(info.Name(), "cov") {
-			// Create unique filename to avoid conflicts
-			relPath, _ := filepath.Rel(testCoverDir, path)
-			uniqueName := strings.ReplaceAll(relPath, string(os.PathSeparator), "_")
-			uniqueName = fmt.Sprintf("harness_%d_%s", os.Getpid(), uniqueName)
-
-			dstPath := filepath.Join(mainCoverDir, uniqueName)
-
-			if err := copyFile(path, dstPath); err != nil {
-				t.Logf("Failed to copy coverage file %s: %v", path, err)
-			} else {
-				t.Logf("Copied coverage file: %s -> %s", info.Name(), uniqueName)
-			}
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		t.Logf("Error walking test coverage directory: %v", err)
-	}
+	t.Helper()
+	verifyCoverageFiles(t, testCoverDir, "integration")
 }
 
 // copyFile is available from coverage_utils.go
@@ -591,23 +573,9 @@ func displayCoverageConfiguration(t *testing.T) {
 	t.Logf("GOCOVERDIR: %s", goCoverDir)
 	t.Logf("COVERAGE_COLLECTION_MODE: %s", mode)
 
-	// Determine active collection methods
-	var methods []string
-	switch strings.ToLower(mode) {
-	case "harness":
-		methods = []string{"Scripttest Harness"}
-	case "overlay":
-		methods = []string{"Runtime Overlay"}
-	case "both":
-		methods = []string{"Scripttest Harness", "Runtime Overlay"}
-	case "auto":
-		if goCoverDir != "" {
-			methods = []string{"Scripttest Harness", "Runtime Overlay (auto)"}
-		} else {
-			methods = []string{"Scripttest Harness (auto)"}
-		}
-	default:
-		methods = []string{"Unknown mode: " + mode}
+	methods := []string{"runtime exit emission"}
+	if mode == "overlay" || mode == "both" {
+		methods = append(methods, "generated runtime/testing overlay")
 	}
 
 	t.Logf("Active collection methods: %s", strings.Join(methods, ", "))

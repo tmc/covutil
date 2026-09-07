@@ -19,7 +19,7 @@ func main() {
 			fmt.Printf("\n--- Testing directory: %s ---\n", dir)
 
 			fsys := os.DirFS(dir)
-			coverageSet, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+			coverageSet, err := covutil.LoadCoverageSet(fsys)
 			if err != nil {
 				fmt.Printf("Error reading coverage from %s: %v\n", dir, err)
 				continue
@@ -32,17 +32,16 @@ func main() {
 				fmt.Printf("\n--- Pod %d (%s) ---\n", i, pod.ID)
 				fmt.Printf("Packages: %d\n", len(pod.Profile.Meta.Packages))
 				fmt.Printf("Counters: %d\n", len(pod.Profile.Counters))
-				
+
 				// Show package details
 				for _, pkg := range pod.Profile.Meta.Packages {
 					fmt.Printf("  Package: %s (%d functions)\n", pkg.Path, len(pkg.Functions))
-					
+
 					// Show function coverage stats
 					coveredFuncs := 0
 					totalFuncs := len(pkg.Functions)
-					
-					for _, fn := range pkg.Functions {
-						key := covutil.PkgFuncKey{PkgPath: pkg.Path, FuncName: fn.FuncName}
+
+					for _, key := range pkg.FunctionKeys() {
 						if counters, ok := pod.Profile.Counters[key]; ok {
 							// Check if any counter is > 0
 							for _, count := range counters {
@@ -53,7 +52,7 @@ func main() {
 							}
 						}
 					}
-					
+
 					if totalFuncs > 0 {
 						coverage := float64(coveredFuncs) / float64(totalFuncs) * 100
 						fmt.Printf("    Coverage: %d/%d functions (%.1f%%)\n", coveredFuncs, totalFuncs, coverage)

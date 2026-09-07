@@ -12,7 +12,7 @@ import (
 func ParseCoverageFromDirectory(dir string) (*CoverageData, error) {
 	// Use root covutil API to load coverage data
 	fsys := os.DirFS(dir)
-	coverageSet, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+	coverageSet, err := covutil.LoadCoverageSet(fsys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load coverage set from directory %s: %w", dir, err)
 	}
@@ -43,7 +43,7 @@ func CreatePodFromFiles(metaFile, counterFile string) (*covutil.Pod, error) {
 	// Use the directory containing the files to load as a coverage set
 	dir := filepath.Dir(metaFile)
 	fsys := os.DirFS(dir)
-	coverageSet, err := covutil.LoadCoverageSetFromFS(fsys, ".")
+	coverageSet, err := covutil.LoadCoverageSet(fsys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load coverage set: %w", err)
 	}

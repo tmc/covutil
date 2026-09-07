@@ -1,0 +1,67 @@
+exec $GO mod edit -replace github.com/tmc/covutil=$ROOT
+exec $GO build -o covoverlay.exe github.com/tmc/covutil/cmd/covoverlay
+exec ./covoverlay.exe -o overlay
+mkdir modcache
+env GOMODCACHE=$WORK/modcache
+exec $GO build -overlay=$WORK/overlay/overlay.json -cover -covermode=atomic -o probe.exe .
+
+# A directory that was absent at process startup is an empty baseline.
+env GOCOVERDIR=$WORK/late
+exec ./probe.exe
+stdout '^new metadata and counters: ok$'
+
+# Files already present at startup do not become new coverage.
+mkdir existing
+cp seed existing/covmeta.seed
+env GOCOVERDIR=$WORK/existing
+exec ./probe.exe
+stdout '^new metadata and counters: ok$'
+
+# A failed startup listing cannot be reconstructed by a later successful read.
+cp seed unavailable
+env GOCOVERDIR=$WORK/unavailable
+exec ./probe.exe unavailable
+stdout '^unknown startup baseline: error reported$'
+
+-- go.mod --
+module example.com/startup
+
+go 1.23.0
+
+require github.com/tmc/covutil v0.0.0
+-- main.go --
+package main
+
+import (
+ "fmt"
+ "os"
+ "path/filepath"
+ "runtime/coverage"
+ "strings"
+)
+
+func main() {
+ dir := os.Getenv("GOCOVERDIR")
+ unavailable := len(os.Args) > 1
+ if unavailable { if err := os.Remove(dir); err != nil { panic(err) } }
+ if err := os.MkdirAll(dir,0755); err != nil { panic(err) }
+ if err := coverage.ForceWriteCoverageData(); err != nil { panic(err) }
+ files,err := coverage.GetNewCoverageFiles()
+ if unavailable {
+  if err == nil { panic("lost startup listing error") }
+  fmt.Println("unknown startup baseline: error reported")
+  return
+ }
+ if err != nil { panic(err) }
+ var meta,counters bool
+ for _,file := range files {
+  name := filepath.Base(file)
+  if name == "covmeta.seed" { panic("listed startup file") }
+  meta = meta || strings.HasPrefix(name,"covmeta.")
+  counters = counters || strings.HasPrefix(name,"covcounters.")
+ }
+ if !meta || !counters { panic(fmt.Sprintf("missing pod: %v",files)) }
+ fmt.Println("new metadata and counters: ok")
+}
+-- seed --
+existing file

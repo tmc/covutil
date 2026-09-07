@@ -56,7 +56,7 @@ cd cmd/synthetic-demo && go run synthetic_proper.go
 All files have been updated to use the root `covutil` package types instead of internal imports:
 - `covutil.Pod` instead of custom types
 - `covutil.Profile` instead of custom structures
-- `covutil.LoadCoverageSetFromFS` instead of internal parsers
+- `covutil.LoadCoverageSet` instead of internal parsers
 - `covutil.WritePodToDirectory` instead of internal writers
 
 ## Testing
