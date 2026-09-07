@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
-	"unsafe"
 )
 
 // Package path constant
@@ -214,13 +212,9 @@ func ParseCounterFile(r io.Reader, filePath string) (*CounterFile, error) {
 		return nil, fmt.Errorf("initializing internal counter data reader for %s: %w", filePath, err)
 	}
 
-	// Extract the meta hash from the counter data reader header
-	// The counter data reader has already parsed the header which contains the MetaHash
-	metaHash := getMetaHashFromCounterReader(cdr)
-
 	cf := &CounterFile{
 		FilePath:     filePath,
-		MetaFileHash: metaHash,
+		MetaFileHash: cdr.MetaHash(),
 		Segments:     make([]CounterDataSegment, 0, cdr.NumSegments()),
 		Goos:         cdr.Goos(),
 		Goarch:       cdr.Goarch(),
@@ -237,19 +231,8 @@ func ParseCounterFile(r io.Reader, filePath string) (*CounterFile, error) {
 			}
 		}
 		segment := CounterDataSegment{
-			Args:      make(map[string]string),
+			Args:      cdr.Args(),
 			Functions: make([]FunctionCounters, 0, cdr.NumFunctionsInSegment()),
-		}
-		// Get args from the counter data reader
-		segment.Args["GOOS"] = cdr.Goos()
-		segment.Args["GOARCH"] = cdr.Goarch()
-		// Add OS args if available
-		osArgs := cdr.OsArgs()
-		if len(osArgs) > 0 {
-			segment.Args["argc"] = fmt.Sprintf("%d", len(osArgs))
-			for i, arg := range osArgs {
-				segment.Args[fmt.Sprintf("argv%d", i)] = arg
-			}
 		}
 
 		var fp idecodecounter.FuncPayload
@@ -335,6 +318,72 @@ func (fw *FormatterWrapper) Mode() icoverage.CounterMode {
 type PkgFuncKey struct {
 	PkgPath  string
 	FuncName string
+	// Instance is the zero-based occurrence of FuncName in PackageMeta.Functions.
+	// It is zero for the first or only function with that name.
+	Instance uint32
+}
+
+// FunctionKeys returns counter keys in the same order as p.Functions.
+// Keys are relative to this metadata; changing the order of functions with
+// the same name changes their identities.
+func (p PackageMeta) FunctionKeys() []PkgFuncKey {
+	keys := make([]PkgFuncKey, len(p.Functions))
+	instances := make(map[string]uint32)
+	for i, fn := range p.Functions {
+		keys[i] = PkgFuncKey{PkgPath: p.Path, FuncName: fn.FuncName, Instance: instances[fn.FuncName]}
+		instances[fn.FuncName]++
+	}
+	return keys
+}
+
+// NumCounters returns the number of counters required by granularity.
+func (fn FuncDesc) NumCounters(granularity CounterGranularity) (int, error) {
+	switch granularity {
+	case GranularityBlock:
+		return len(fn.Units), nil
+	case GranularityFunc:
+		return 1, nil
+	default:
+		return 0, fmt.Errorf("invalid counter granularity %v", granularity)
+	}
+}
+
+// ValidateCounters checks that counters match m. Missing entries represent
+// functions that were not executed. Counter values saturate at the maximum
+// uint32 value when merged.
+func (m MetaFile) ValidateCounters(counters map[PkgFuncKey][]uint32) error {
+	if m.Mode != ModeSet && m.Mode != ModeCount && m.Mode != ModeAtomic {
+		return fmt.Errorf("invalid counter mode %v", m.Mode)
+	}
+	if m.Granularity != GranularityBlock && m.Granularity != GranularityFunc {
+		return fmt.Errorf("invalid counter granularity %v", m.Granularity)
+	}
+	packages := make(map[string]bool)
+	seen := make(map[PkgFuncKey]bool)
+	for _, pkg := range m.Packages {
+		if packages[pkg.Path] {
+			return fmt.Errorf("duplicate package %q", pkg.Path)
+		}
+		packages[pkg.Path] = true
+		keys := pkg.FunctionKeys()
+		for i, fn := range pkg.Functions {
+			key := keys[i]
+			seen[key] = true
+			n, err := fn.NumCounters(m.Granularity)
+			if err != nil {
+				return err
+			}
+			if counts, ok := counters[key]; ok && len(counts) != n {
+				return fmt.Errorf("%s:%s instance %d: got %d counters, want %d", key.PkgPath, key.FuncName, key.Instance, len(counts), n)
+			}
+		}
+	}
+	for key := range counters {
+		if !seen[key] {
+			return fmt.Errorf("counters without metadata for %s:%s instance %d", key.PkgPath, key.FuncName, key.Instance)
+		}
+	}
+	return nil
 }
 
 // AddProfileToFormatter is a helper function to populate a FormatterAPI
@@ -344,6 +393,12 @@ func AddProfileToFormatter(f FormatterAPI, meta *MetaFile, counters map[PkgFuncK
 	if meta == nil {
 		return fmt.Errorf("cannot add nil meta to formatter")
 	}
+	if err := meta.ValidateCounters(counters); err != nil {
+		return err
+	}
+	if meta.Granularity != GranularityBlock {
+		return fmt.Errorf("block reports require per-block coverage")
+	}
 	// Check formatter mode compatibility with profile mode
 	if icoverage.CounterMode(meta.Mode) != f.Mode() && meta.Mode != ModeInvalid {
 		return fmt.Errorf("profile mode %s mismatches formatter mode %s", meta.Mode, CounterMode(f.Mode()))
@@ -351,8 +406,9 @@ func AddProfileToFormatter(f FormatterAPI, meta *MetaFile, counters map[PkgFuncK
 
 	for _, pkgMeta := range meta.Packages {
 		f.SetPackage(pkgMeta.Path)
-		for _, fnDesc := range pkgMeta.Functions {
-			key := PkgFuncKey{PkgPath: pkgMeta.Path, FuncName: fnDesc.FuncName}
+		keys := pkgMeta.FunctionKeys()
+		for fi, fnDesc := range pkgMeta.Functions {
+			key := keys[fi]
 			fnCounts, hasCounts := counters[key]
 
 			for unitIdx, unit := range fnDesc.Units {
@@ -371,29 +427,4 @@ func AddProfileToFormatter(f FormatterAPI, meta *MetaFile, counters map[PkgFuncK
 		}
 	}
 	return nil
-}
-
-// getMetaHashFromCounterReader extracts the MetaHash from the CounterDataReader's header field
-// using reflection since the header field is not exported
-func getMetaHashFromCounterReader(cdr *idecodecounter.CounterDataReader) [16]byte {
-	// Use reflection to access the unexported hdr field
-	v := reflect.ValueOf(cdr).Elem()
-	hdrField := v.FieldByName("hdr")
-
-	if !hdrField.IsValid() {
-		// If we can't find the field, return zero hash
-		return [16]byte{}
-	}
-
-	// Get the MetaHash field from the header
-	metaHashField := hdrField.FieldByName("MetaHash")
-	if !metaHashField.IsValid() {
-		return [16]byte{}
-	}
-
-	// Convert to [16]byte - we need to use unsafe to access unexported fields
-	headerPtr := unsafe.Pointer(hdrField.UnsafeAddr())
-	header := (*icoverage.CounterFileHeader)(headerPtr)
-
-	return header.MetaHash
 }

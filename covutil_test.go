@@ -258,18 +258,7 @@ func TestDeepCopyPod(t *testing.T) {
 }
 
 func TestWritingFunctions(t *testing.T) {
-	// Test basic writing functionality
-	profile := &Profile{
-		Meta: MetaFile{
-			FilePath: "test.meta",
-			FileHash: [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
-			Mode:     ModeCount,
-		},
-		Counters: map[PkgFuncKey][]uint32{
-			{PkgPath: "test/pkg", FuncName: "TestFunc"}: {1, 2, 3},
-		},
-		Args: map[string]string{"GOOS": "linux"},
-	}
+	profile := binaryTestProfile()
 
 	// Test WriteProfileToDirectory
 	tempDir := t.TempDir()
@@ -305,38 +294,20 @@ func TestWritingFunctions(t *testing.T) {
 }
 
 func TestMergeProfiles(t *testing.T) {
-	// Test merging profiles
-	profile1 := &Profile{
-		Meta: MetaFile{
-			FilePath: "test1.meta",
-			FileHash: [16]byte{1, 2, 3},
-			Mode:     ModeCount,
-		},
-		Counters: map[PkgFuncKey][]uint32{
-			{PkgPath: "test/pkg", FuncName: "TestFunc"}: {1, 2},
-		},
-		Args: map[string]string{"GOOS": "linux"},
-	}
-
-	profile2 := &Profile{
-		Meta: MetaFile{
-			FilePath: "test2.meta",
-			FileHash: [16]byte{1, 2, 3}, // Same hash for compatibility
-			Mode:     ModeCount,
-		},
-		Counters: map[PkgFuncKey][]uint32{
-			{PkgPath: "test/pkg", FuncName: "TestFunc"}: {3, 4},
-		},
-		Args: map[string]string{"GOARCH": "amd64"},
-	}
-
+	profile1, profile2 := binaryTestProfile(), binaryTestProfile()
+	profile1.Args = map[string]string{"GOOS": "linux"}
+	profile2.Args = map[string]string{"GOARCH": "amd64"}
 	merged, err := MergeProfiles(profile1, profile2)
 	if err != nil {
-		t.Errorf("MergeProfiles failed: %v", err)
+		t.Fatal(err)
 	}
-
-	if merged == nil {
-		t.Errorf("MergeProfiles returned nil")
+	for key := range profile1.Counters {
+		if got := merged.Counters[key]; len(got) != 2 || got[0] != 14 || got[1] != 0 {
+			t.Fatalf("merged %v: %v", key, got)
+		}
+	}
+	if merged.Args["GOOS"] != "linux" || merged.Args["GOARCH"] != "amd64" {
+		t.Fatalf("args: %v", merged.Args)
 	}
 }
 

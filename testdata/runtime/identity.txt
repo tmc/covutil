@@ -1,0 +1,63 @@
+exec $GO mod edit -replace github.com/tmc/covutil=$ROOT
+exec $GO build -cover -covermode=atomic -o probe.exe .
+mkdir original
+mkdir exit
+env GOCOVERDIR=$WORK/exit
+exec ./probe.exe
+stdout '^distinct init functions: 2$'
+exec $GO tool covdata textfmt -i=original -o=original.txt
+exec $GO tool covdata textfmt -i=rewritten -o=rewritten.txt
+cmp original.txt rewritten.txt
+
+-- go.mod --
+module example.com/identity
+
+go 1.23.0
+
+require github.com/tmc/covutil v0.0.0
+-- main.go --
+package main
+
+import (
+ "fmt"
+ "os"
+ "reflect"
+ "runtime/coverage"
+
+ "github.com/tmc/covutil"
+)
+
+var n int
+func init() { n++ }
+func init() { if n == 1 { n += 2 } }
+
+func main() {
+ if err := run(); err != nil { panic(err) }
+}
+
+func run() error {
+ if n != 3 { return fmt.Errorf("init did not run: %d", n) }
+ if err := coverage.WriteMetaDir("original"); err != nil { return err }
+ if err := coverage.WriteCountersDir("original"); err != nil { return err }
+ set, err := covutil.LoadCoverageSet(os.DirFS("original"))
+ if err != nil { return err }
+ if len(set.Pods) != 1 { return fmt.Errorf("pods: %d", len(set.Pods)) }
+ p := set.Pods[0].Profile
+ inits := 0
+ for _, pkg := range p.Meta.Packages {
+  keys := pkg.FunctionKeys()
+  for i, fn := range pkg.Functions {
+   if fn.FuncName != "init" { continue }
+   counts := p.Counters[keys[i]]
+   if len(counts) != len(fn.Units) || len(counts) == 0 || counts[0] != 1 { return fmt.Errorf("init %v: %v", keys[i], counts) }
+   inits++
+  }
+ }
+ if inits != 2 { return fmt.Errorf("inits: %d", inits) }
+ if err := covutil.WriteProfileToDirectory("rewritten",p); err != nil { return err }
+ got, err := covutil.LoadCoverageSet(os.DirFS("rewritten"))
+ if err != nil { return err }
+ if len(got.Pods) != 1 || !reflect.DeepEqual(got.Pods[0].Profile.Counters,p.Counters) { return fmt.Errorf("roundtrip lost counters") }
+ fmt.Println("distinct init functions:", inits)
+ return nil
+}

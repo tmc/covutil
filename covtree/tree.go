@@ -10,8 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	publiccoverage "github.com/tmc/covutil/coverage"
 	"github.com/tmc/covutil/internal/coverage"
-	"github.com/tmc/covutil/internal/coverage/decodecounter"
+	"github.com/tmc/covutil/internal/coverage/cmerge"
 	"github.com/tmc/covutil/internal/coverage/decodemeta"
 	"github.com/tmc/covutil/internal/coverage/pods"
 )
@@ -231,12 +232,12 @@ func (ct *CoverageTree) LoadFromFSWithBase(fsys fs.FS, root string, basePath str
 
 		pods, err := pods.CollectPods([]string{osPath}, true)
 		if err != nil {
-			continue // Continue with other directories if one fails
+			return fmt.Errorf("collect coverage from %s: %w", osPath, err)
 		}
 
 		for _, pod := range pods {
 			if err := ct.loadPod(pod); err != nil {
-				continue // Continue with other pods if one fails
+				return fmt.Errorf("load coverage %s: %w", pod.MetaFile, err)
 			}
 			loadedCount++
 		}
@@ -492,6 +493,22 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 		return err
 	}
 
+	if metaFileReader.CounterGranularity() != coverage.CtrGranularityPerBlock {
+		return fmt.Errorf("block tree requires per-block coverage")
+	}
+
+	counters := make(map[uint32]map[uint32][]uint32)
+	for _, counterFile := range pod.CounterDataFiles {
+		if err := ct.loadCounterFile(counterFile, counters, metaFileReader.FileHash(), metaFileReader.CounterMode()); err != nil {
+			return err
+		}
+	}
+	for pkgIdx := range counters {
+		if uint64(pkgIdx) >= metaFileReader.NumPackages() {
+			return fmt.Errorf("invalid counter package index %d", pkgIdx)
+		}
+	}
+
 	for pkgIdx := uint32(0); pkgIdx < uint32(metaFileReader.NumPackages()); pkgIdx++ {
 		metaData, _, err := metaFileReader.GetPackageDecoder(pkgIdx, nil)
 		if err != nil {
@@ -517,10 +534,9 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 			pkg.Metadata["GoModuleName"] = pkg.ModulePath
 		}
 
-		counters := make(map[uint32]map[uint32][]uint32)
-		for _, counterFile := range pod.CounterDataFiles {
-			if err := ct.loadCounterFile(counterFile, counters); err != nil {
-				continue
+		for funcIdx := range counters[pkgIdx] {
+			if funcIdx >= metaData.NumFuncs() {
+				return fmt.Errorf("%s: invalid counter function index %d", pkg.ImportPath, funcIdx)
 			}
 		}
 
@@ -538,6 +554,9 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 			}
 
 			funcCounters := counters[pkgIdx][i]
+			if funcCounters != nil && len(funcCounters) != len(funcDesc.Units) {
+				return fmt.Errorf("%s:%s: got %d counters, want %d", pkg.ImportPath, fn.Name, len(funcCounters), len(funcDesc.Units))
+			}
 			for j, unit := range funcDesc.Units {
 				count := uint32(0)
 				if funcCounters != nil && j < len(funcCounters) {
@@ -562,55 +581,37 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 	return nil
 }
 
-func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map[uint32][]uint32) error {
+func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map[uint32][]uint32, hash [16]byte, mode coverage.CounterMode) error {
 	file, err := openFile(filename)
 	if err != nil {
 		return fmt.Errorf("open counter file %s: %w", filename, err)
 	}
 	defer file.Close()
-
-	reader, err := decodecounter.NewCounterDataReader(filename, file)
+	data, err := publiccoverage.ParseCounterFile(file, filename)
 	if err != nil {
 		return err
 	}
-
-	// The constructor already reads the preamble for the first segment,
-	// so read functions directly. BeginNextSegment advances to subsequent
-	// segments only.
-	readFuncs := func() error {
-		for {
-			var payload decodecounter.FuncPayload
-			hasFunc, err := reader.NextFunc(&payload)
-			if err != nil {
-				return err
-			}
-			if !hasFunc {
-				break
-			}
-			if counters[payload.PkgIdx] == nil {
-				counters[payload.PkgIdx] = make(map[uint32][]uint32)
-			}
-			counters[payload.PkgIdx][payload.FuncIdx] = payload.Counters
-		}
-		return nil
+	if data.MetaFileHash != hash {
+		return fmt.Errorf("counter file %s: metadata hash mismatch", filename)
 	}
-
-	if err := readFuncs(); err != nil {
+	merger := &cmerge.Merger{}
+	if err := merger.SetModeAndGranularity(filename, mode, coverage.CtrGranularityPerBlock); err != nil {
 		return err
 	}
-	for {
-		hasNext, err := reader.BeginNextSegment()
-		if err != nil {
-			return err
-		}
-		if !hasNext {
-			break
-		}
-		if err := readFuncs(); err != nil {
-			return err
+	for _, segment := range data.Segments {
+		for _, fn := range segment.Functions {
+			if counters[fn.PackageIndex] == nil {
+				counters[fn.PackageIndex] = make(map[uint32][]uint32)
+			}
+			if old, ok := counters[fn.PackageIndex][fn.FunctionIndex]; ok {
+				if err, _ := merger.MergeCounters(old, fn.Counts); err != nil {
+					return fmt.Errorf("counter file %s: %w", filename, err)
+				}
+			} else {
+				counters[fn.PackageIndex][fn.FunctionIndex] = fn.Counts
+			}
 		}
 	}
-
 	return nil
 }
 

@@ -429,14 +429,15 @@ package covutil
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -528,9 +529,16 @@ type Profile struct {
 // PkgFuncKey identifies a function within a package for counter lookup.
 type PkgFuncKey = coverage.PkgFuncKey
 
-// PkgFuncKeyString returns a string representation of the PkgFuncKey.
+// PkgFuncKeyString returns a key suitable for a JSON object member name.
+// Percent, colon, and hash characters in the package and function names are
+// percent-escaped. Nonzero instances have a #number suffix.
 func PkgFuncKeyString(p PkgFuncKey) string {
-	return fmt.Sprintf("%s:%s", p.PkgPath, p.FuncName)
+	escape := strings.NewReplacer("%", "%25", ":", "%3A", "#", "%23")
+	key := escape.Replace(p.PkgPath) + ":" + escape.Replace(p.FuncName)
+	if p.Instance != 0 {
+		key += fmt.Sprintf("#%d", p.Instance)
+	}
+	return key
 }
 
 // CoverageSet manages a collection of Pods and implements fs.FS.
@@ -672,6 +680,14 @@ func loadCoverageSetFromFS(fsys fs.FS, config *loadConfig) (*CoverageSet, error)
 			return nil, fmt.Errorf("setting merge policy for pod %s: %w", metaFSPath, err)
 		}
 
+		functionKeys := make([][]PkgFuncKey, len(parsedMetaFile.Packages))
+		for i, pkg := range parsedMetaFile.Packages {
+			functionKeys[i] = pkg.FunctionKeys()
+		}
+		if err := parsedMetaFile.ValidateCounters(nil); err != nil {
+			return nil, fmt.Errorf("metadata %s: %w", metaFSPath, err)
+		}
+
 		var firstCounterFileTimestamp time.Time
 		var counterFileCount int
 
@@ -687,19 +703,10 @@ func loadCoverageSetFromFS(fsys fs.FS, config *loadConfig) (*CoverageSet, error)
 				return nil, fmt.Errorf("parsing counter file %s: %w", counterFSPath, err)
 			}
 
-			if !bytes.Equal(parsedCounterFile.MetaFileHash[:], parsedMetaFile.FileHash[:]) {
-				if config.logger != nil {
-					config.logger.Warn("counter file meta hash mismatch",
-						"counter_file", counterFSPath,
-						"counter_hash", fmt.Sprintf("%x", parsedCounterFile.MetaFileHash),
-						"meta_hash", fmt.Sprintf("%x", parsedMetaFile.FileHash),
-						"meta_file", metaFSPath)
-				} else {
-					fmt.Fprintf(os.Stderr, "warning: counter file %s meta hash %x mismatches %x for meta %s\n",
-						counterFSPath, parsedCounterFile.MetaFileHash, parsedMetaFile.FileHash, metaFSPath)
-				}
-				continue
+			if parsedCounterFile.MetaFileHash != parsedMetaFile.FileHash {
+				return nil, fmt.Errorf("counter file %s: metadata hash %x mismatches %x", counterFSPath, parsedCounterFile.MetaFileHash, parsedMetaFile.FileHash)
 			}
+
 			counterFileCount++
 
 			// Try to get timestamp from counter file name (standard format)
@@ -712,27 +719,34 @@ func loadCoverageSetFromFS(fsys fs.FS, config *loadConfig) (*CoverageSet, error)
 						firstCounterFileTimestamp = time.Unix(0, nano)
 					}
 				}
-				profile.Args = parsedCounterFile.Segments[0].Args
+				if len(parsedCounterFile.Segments) > 0 {
+					profile.Args = parsedCounterFile.Segments[0].Args
+				}
 			}
 
 			for _, segment := range parsedCounterFile.Segments {
 				for _, fCounters := range segment.Functions {
-					if int(fCounters.PackageIndex) >= len(parsedMetaFile.Packages) {
-						continue
+					if uint64(fCounters.PackageIndex) >= uint64(len(parsedMetaFile.Packages)) {
+						return nil, fmt.Errorf("counter file %s: invalid package index %d", counterFSPath, fCounters.PackageIndex)
 					}
 					pkgMeta := parsedMetaFile.Packages[fCounters.PackageIndex]
-					if int(fCounters.FunctionIndex) >= len(pkgMeta.Functions) {
-						continue
+					if uint64(fCounters.FunctionIndex) >= uint64(len(pkgMeta.Functions)) {
+						return nil, fmt.Errorf("counter file %s: invalid function index %d for %s", counterFSPath, fCounters.FunctionIndex, pkgMeta.Path)
 					}
 					fnDesc := pkgMeta.Functions[fCounters.FunctionIndex]
-					key := PkgFuncKey{PkgPath: pkgMeta.Path, FuncName: fnDesc.FuncName}
-
-					if len(fCounters.Counts) != len(fnDesc.Units) {
-						continue
+					key := functionKeys[fCounters.PackageIndex][fCounters.FunctionIndex]
+					want, err := fnDesc.NumCounters(parsedMetaFile.Granularity)
+					if err != nil {
+						return nil, err
+					}
+					if len(fCounters.Counts) != want {
+						return nil, fmt.Errorf("counter file %s, %s: got %d counters, want %d", counterFSPath, PkgFuncKeyString(key), len(fCounters.Counts), want)
 					}
 
 					if existing, ok := profile.Counters[key]; ok {
-						_, _ = merger.MergeCounters(existing, fCounters.Counts)
+						if err, _ := merger.MergeCounters(existing, fCounters.Counts); err != nil {
+							return nil, fmt.Errorf("merging %s from %s: %w", PkgFuncKeyString(key), counterFSPath, err)
+						}
 					} else {
 						newCounts := make([]uint32, len(fCounters.Counts))
 						copy(newCounts, fCounters.Counts)
@@ -1107,7 +1121,7 @@ func (cs *CoverageSet) generateProfileJSON(pod *Pod) ([]byte, error) {
 	// Convert counters map to JSON-friendly format with string keys
 	jsonCounters := make(map[string][]uint32)
 	for key, counts := range pod.Profile.Counters {
-		jsonCounters[fmt.Sprintf("%s:%s", key.PkgPath, key.FuncName)] = counts
+		jsonCounters[PkgFuncKeyString(key)] = counts
 	}
 
 	profile := map[string]interface{}{
@@ -1460,8 +1474,8 @@ func (cs *CoverageSet) getFunctionEntries(pkgPath string) []fs.DirEntry {
 		if pod.Profile != nil {
 			for _, pkg := range pod.Profile.Meta.Packages {
 				if pkg.Path == pkgPath {
-					for _, fn := range pkg.Functions {
-						functions[fn.FuncName] = true
+					for _, key := range pkg.FunctionKeys() {
+						functions[functionFileName(key)] = true
 					}
 				}
 			}
@@ -1475,12 +1489,40 @@ func (cs *CoverageSet) getFunctionEntries(pkgPath string) []fs.DirEntry {
 	return entries
 }
 
+func functionFileName(key PkgFuncKey) string {
+	name := url.PathEscape(key.FuncName)
+	if key.Instance != 0 {
+		name += fmt.Sprintf("#%d", key.Instance)
+	}
+	return name
+}
+
 func (cs *CoverageSet) generateFunctionJSON(pkgPath, funcName string) ([]byte, error) {
-	key := PkgFuncKey{PkgPath: pkgPath, FuncName: funcName}
+	var key PkgFuncKey
+	found := false
+	for _, pod := range cs.Pods {
+		if pod.Profile == nil {
+			continue
+		}
+		for _, pkg := range pod.Profile.Meta.Packages {
+			if pkg.Path != pkgPath {
+				continue
+			}
+			for _, candidate := range pkg.FunctionKeys() {
+				if functionFileName(candidate) == funcName {
+					key, found = candidate, true
+				}
+			}
+		}
+	}
+	if !found {
+		return nil, fs.ErrNotExist
+	}
 
 	functionData := map[string]interface{}{
 		"package":  pkgPath,
-		"function": funcName,
+		"function": key.FuncName,
+		"instance": key.Instance,
 		"key":      key, // This will be JSON serialized with struct tags
 		"coverage": make(map[string][]uint32),
 	}
@@ -1740,7 +1782,6 @@ func (e *fileEntry) Info() (fs.FileInfo, error) {
 
 // --- Profile Operations (helpers and main operations) ---
 // (MergeProfiles, IntersectProfiles, SubtractProfile, copyProfile, checkCompatibility as before)
-// Ensure filterProfileByPath from previous response is also included here.
 func filterProfileByPath(p *Profile, prefixes ...string) (*Profile, error) {
 	if p == nil {
 		return nil, nil
@@ -1762,8 +1803,8 @@ func filterProfileByPath(p *Profile, prefixes ...string) (*Profile, error) {
 			continue
 		}
 		newMeta.Packages = append(newMeta.Packages, pkgMeta) // shallow copy of pkgMeta ok if funcs are not modified
-		for _, fnDesc := range pkgMeta.Functions {
-			key := PkgFuncKey{PkgPath: pkgMeta.Path, FuncName: fnDesc.FuncName}
+		keys := pkgMeta.FunctionKeys()
+		for _, key := range keys {
 			if counts, ok := p.Counters[key]; ok {
 				newCounters[key] = slicesClone(counts)
 			}
@@ -1772,7 +1813,7 @@ func filterProfileByPath(p *Profile, prefixes ...string) (*Profile, error) {
 	return &Profile{Meta: newMeta, Counters: newCounters, Args: mapsClone(p.Args)}, nil
 }
 
-func copyProfile(p *Profile) (*Profile, error) { /* As before */
+func copyProfile(p *Profile) (*Profile, error) {
 	if p == nil {
 		return nil, fmt.Errorf("cannot copy nil profile")
 	}
@@ -1797,15 +1838,26 @@ func copyProfile(p *Profile) (*Profile, error) { /* As before */
 	}
 	return copied, nil
 }
-func checkCompatibility(profiles ...*Profile) (*MetaFile, error) { /* As before */
+func checkCompatibility(profiles ...*Profile) (*MetaFile, error) {
 	if len(profiles) == 0 {
 		return nil, fmt.Errorf("no profiles for compatibility check")
+	}
+	for i, p := range profiles {
+		if p == nil {
+			return nil, fmt.Errorf("nil profile %d", i)
+		}
+		if err := p.Meta.ValidateCounters(p.Counters); err != nil {
+			return nil, fmt.Errorf("profile %d: %w", i, err)
+		}
 	}
 	firstMeta := profiles[0].Meta
 	for i := 1; i < len(profiles); i++ {
 		p := profiles[i]
 		if !bytes.Equal(p.Meta.FileHash[:], firstMeta.FileHash[:]) {
 			return nil, fmt.Errorf("profile %d meta hash %x mismatch canonical %x", i, p.Meta.FileHash, firstMeta.FileHash)
+		}
+		if !reflect.DeepEqual(p.Meta.Packages, firstMeta.Packages) {
+			return nil, fmt.Errorf("profile %d metadata differs from canonical profile", i)
 		}
 		if p.Meta.Mode != firstMeta.Mode {
 			return nil, fmt.Errorf("profile %d mode %s mismatch canonical %s", i, p.Meta.Mode, firstMeta.Mode)
@@ -1816,11 +1868,18 @@ func checkCompatibility(profiles ...*Profile) (*MetaFile, error) { /* As before 
 	}
 	return &firstMeta, nil
 }
-func MergeProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
+
+// MergeProfiles combines profiles with identical metadata, mode, and granularity.
+// Count and atomic counters are added, saturating at the maximum uint32 value;
+// set counters record whether any input executed the unit or function.
+func MergeProfiles(profiles ...*Profile) (*Profile, error) {
 	if len(profiles) == 0 {
 		return nil, fmt.Errorf("no profiles to merge")
 	}
 	if len(profiles) == 1 {
+		if _, err := checkCompatibility(profiles...); err != nil {
+			return nil, err
+		}
 		return copyProfile(profiles[0])
 	}
 	canonicalMeta, err := checkCompatibility(profiles...)
@@ -1840,7 +1899,9 @@ func MergeProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
 		p := profiles[i]
 		for key, pCounters := range p.Counters {
 			if existing, ok := mergedProfile.Counters[key]; ok {
-				_, _ = merger.MergeCounters(existing, pCounters)
+				if err, _ := merger.MergeCounters(existing, pCounters); err != nil {
+					return nil, fmt.Errorf("merging %s: %w", PkgFuncKeyString(key), err)
+				}
 			} else {
 				mergedProfile.Counters[key] = slicesClone(pCounters)
 			}
@@ -1851,11 +1912,17 @@ func MergeProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
 	}
 	return mergedProfile, nil
 }
-func IntersectProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
+
+// IntersectProfiles retains counters covered in every input profile, using
+// the smallest count. All inputs must have identical metadata and counter policy.
+func IntersectProfiles(profiles ...*Profile) (*Profile, error) {
 	if len(profiles) == 0 {
 		return nil, fmt.Errorf("no profiles for intersection")
 	}
 	if len(profiles) == 1 {
+		if _, err := checkCompatibility(profiles...); err != nil {
+			return nil, err
+		}
 		return copyProfile(profiles[0])
 	}
 	canonicalMeta, err := checkCompatibility(profiles...)
@@ -1864,9 +1931,13 @@ func IntersectProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
 	}
 	result := &Profile{Meta: *canonicalMeta, Counters: make(map[PkgFuncKey][]uint32), Args: mapsClone(profiles[0].Args)}
 	for _, pkgMeta := range canonicalMeta.Packages {
-		for _, fnDesc := range pkgMeta.Functions {
-			key := PkgFuncKey{PkgPath: pkgMeta.Path, FuncName: fnDesc.FuncName}
-			numUnits := len(fnDesc.Units)
+		keys := pkgMeta.FunctionKeys()
+		for fi, fnDesc := range pkgMeta.Functions {
+			key := keys[fi]
+			numUnits, err := fnDesc.NumCounters(canonicalMeta.Granularity)
+			if err != nil {
+				return nil, err
+			}
 			if numUnits == 0 {
 				continue
 			}
@@ -1875,7 +1946,7 @@ func IntersectProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
 			keyPresentInAll := true
 			for _, p := range profiles {
 				pFnCounters, keyExists := p.Counters[key]
-				if !keyExists || len(pFnCounters) != numUnits {
+				if !keyExists {
 					keyPresentInAll = false
 					break
 				}
@@ -1914,7 +1985,11 @@ func IntersectProfiles(profiles ...*Profile) (*Profile, error) { /* As before */
 	}
 	return result, nil
 }
-func SubtractProfile(profileA, profileB *Profile) (*Profile, error) { /* As before */
+
+// SubtractProfile removes coverage present in profileB from profileA.
+// It preserves A's count where B has no coverage; it does not subtract counts.
+// The profiles must have identical metadata, mode, and granularity.
+func SubtractProfile(profileA, profileB *Profile) (*Profile, error) {
 	if profileA == nil || profileB == nil {
 		return nil, fmt.Errorf("nil profile for subtraction")
 	}
@@ -1924,14 +1999,18 @@ func SubtractProfile(profileA, profileB *Profile) (*Profile, error) { /* As befo
 	}
 	result := &Profile{Meta: *canonicalMeta, Counters: make(map[PkgFuncKey][]uint32), Args: mapsClone(profileA.Args)}
 	for _, pkgMeta := range canonicalMeta.Packages {
-		for _, fnDesc := range pkgMeta.Functions {
-			key := PkgFuncKey{PkgPath: pkgMeta.Path, FuncName: fnDesc.FuncName}
-			numUnits := len(fnDesc.Units)
+		keys := pkgMeta.FunctionKeys()
+		for fi, fnDesc := range pkgMeta.Functions {
+			key := keys[fi]
+			numUnits, err := fnDesc.NumCounters(canonicalMeta.Granularity)
+			if err != nil {
+				return nil, err
+			}
 			if numUnits == 0 {
 				continue
 			}
 			countsA, okA := profileA.Counters[key]
-			if !okA || len(countsA) != numUnits {
+			if !okA {
 				continue
 			}
 			countsB, okB := profileB.Counters[key]
@@ -1940,7 +2019,7 @@ func SubtractProfile(profileA, profileB *Profile) (*Profile, error) { /* As befo
 			for u := 0; u < numUnits; u++ {
 				isCoveredInA := countsA[u] > 0
 				isCoveredInB := false
-				if okB && len(countsB) == numUnits && countsB[u] > 0 {
+				if okB && countsB[u] > 0 {
 					isCoveredInB = true
 				}
 				if isCoveredInA && !isCoveredInB {
@@ -1999,64 +2078,6 @@ func (f *Formatter) WriteFuncSummaryReport(w io.Writer, opts FuncSummaryReportOp
 
 // --- Writing Functions ---
 
-// WriteProfileToDirectory writes a profile's metadata and counter data to separate files in the specified directory
-func WriteProfileToDirectory(dirPath string, p *Profile) error {
-	if p == nil {
-		return fmt.Errorf("cannot write nil profile")
-	}
-
-	if err := os.MkdirAll(dirPath, 0755); err != nil {
-		return fmt.Errorf("creating directory %s: %w", dirPath, err)
-	}
-
-	// Write meta file - try to copy existing file first, then fallback to custom format
-	metaFileName := fmt.Sprintf("covmeta.%x", p.Meta.FileHash)
-	metaPath := filepath.Join(dirPath, metaFileName)
-
-	// Try to find existing meta file to copy
-	existingMetaPath := ""
-	if p.Meta.FilePath != "" {
-		// Check if original meta file exists in covdata_simple
-		candidatePath := filepath.Join("covdata_simple", metaFileName)
-		if _, err := os.Stat(candidatePath); err == nil {
-			existingMetaPath = candidatePath
-		}
-	}
-
-	if existingMetaPath != "" {
-		// Copy existing binary meta file
-		sourceFile, err := os.Open(existingMetaPath)
-		if err != nil {
-			return fmt.Errorf("opening existing meta file %s: %w", existingMetaPath, err)
-		}
-		defer sourceFile.Close()
-
-		destFile, err := os.Create(metaPath)
-		if err != nil {
-			return fmt.Errorf("creating meta file %s: %w", metaPath, err)
-		}
-		defer destFile.Close()
-
-		if _, err := io.Copy(destFile, sourceFile); err != nil {
-			return fmt.Errorf("copying meta file: %w", err)
-		}
-	} else {
-		// Fallback to custom binary format for synthetic data
-		metaFile, err := os.Create(metaPath)
-		if err != nil {
-			return fmt.Errorf("creating meta file %s: %w", metaPath, err)
-		}
-		defer metaFile.Close()
-
-		// Write proper binary meta file format
-		if err := writeBinaryMetaFile(metaFile, &p.Meta); err != nil {
-			return fmt.Errorf("writing binary meta file: %w", err)
-		}
-	}
-
-	return nil
-}
-
 // WritePodToDirectory writes a pod's data to files in the specified directory
 func WritePodToDirectory(baseDirPath string, pod *Pod) error {
 	if pod == nil {
@@ -2106,101 +2127,6 @@ func WriteCoverageSetToDirectory(baseDirPath string, set *CoverageSet) error {
 	for _, pod := range set.Pods {
 		if err := WritePodToDirectory(baseDirPath, pod); err != nil {
 			return fmt.Errorf("writing pod %s: %w", pod.ID, err)
-		}
-	}
-
-	return nil
-}
-
-// writeBinaryMetaFile writes a MetaFile to a writer in Go's binary covmeta format
-func writeBinaryMetaFile(w io.Writer, meta *MetaFile) error {
-	// Write magic number (matches Go's internal format)
-	if err := binary.Write(w, binary.LittleEndian, [4]byte{0, 'c', 'v', 'm'}); err != nil {
-		return err
-	}
-
-	// Write version
-	if err := binary.Write(w, binary.LittleEndian, uint32(1)); err != nil {
-		return err
-	}
-
-	// Write file hash
-	if err := binary.Write(w, binary.LittleEndian, meta.FileHash); err != nil {
-		return err
-	}
-
-	// Write mode and granularity
-	if err := binary.Write(w, binary.LittleEndian, uint8(meta.Mode)); err != nil {
-		return err
-	}
-	if err := binary.Write(w, binary.LittleEndian, uint8(meta.Granularity)); err != nil {
-		return err
-	}
-
-	// Write number of packages
-	if err := binary.Write(w, binary.LittleEndian, uint32(len(meta.Packages))); err != nil {
-		return err
-	}
-
-	// Write each package
-	for _, pkg := range meta.Packages {
-		// Write package path length and path
-		pathBytes := []byte(pkg.Path)
-		if err := binary.Write(w, binary.LittleEndian, uint32(len(pathBytes))); err != nil {
-			return err
-		}
-		if _, err := w.Write(pathBytes); err != nil {
-			return err
-		}
-
-		// Write number of functions
-		if err := binary.Write(w, binary.LittleEndian, uint32(len(pkg.Functions))); err != nil {
-			return err
-		}
-
-		// Write each function
-		for _, fn := range pkg.Functions {
-			// Write function name length and name
-			nameBytes := []byte(fn.FuncName)
-			if err := binary.Write(w, binary.LittleEndian, uint32(len(nameBytes))); err != nil {
-				return err
-			}
-			if _, err := w.Write(nameBytes); err != nil {
-				return err
-			}
-
-			// Write source file length and file
-			srcBytes := []byte(fn.SrcFile)
-			if err := binary.Write(w, binary.LittleEndian, uint32(len(srcBytes))); err != nil {
-				return err
-			}
-			if _, err := w.Write(srcBytes); err != nil {
-				return err
-			}
-
-			// Write number of units
-			if err := binary.Write(w, binary.LittleEndian, uint32(len(fn.Units))); err != nil {
-				return err
-			}
-
-			// Write each unit
-			for _, unit := range fn.Units {
-				if err := binary.Write(w, binary.LittleEndian, unit.StartLine); err != nil {
-					return err
-				}
-				if err := binary.Write(w, binary.LittleEndian, unit.StartCol); err != nil {
-					return err
-				}
-				if err := binary.Write(w, binary.LittleEndian, unit.EndLine); err != nil {
-					return err
-				}
-				if err := binary.Write(w, binary.LittleEndian, unit.EndCol); err != nil {
-					return err
-				}
-				if err := binary.Write(w, binary.LittleEndian, unit.NumStmt); err != nil {
-					return err
-				}
-			}
 		}
 	}
 
