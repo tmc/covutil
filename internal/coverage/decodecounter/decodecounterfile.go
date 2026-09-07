@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"unsafe"
@@ -56,6 +57,10 @@ func NewCounterDataReader(fn string, rs io.ReadSeeker) (*CounterDataReader, erro
 	if cdr.hdr.Version > coverage.CounterFileVersion {
 		return nil, fmt.Errorf("version data incompatibility: reader is %d data is %d", coverage.CounterFileVersion, cdr.hdr.Version)
 	}
+	// NextFunc panics on an unknown flavor, so reject it here.
+	if cdr.hdr.CFlavor != coverage.CtrRaw && cdr.hdr.CFlavor != coverage.CtrULeb128 {
+		return nil, fmt.Errorf("unknown counter flavor %d", cdr.hdr.CFlavor)
+	}
 
 	// Read footer.
 	if err := cdr.readFooter(); err != nil {
@@ -66,10 +71,13 @@ func NewCounterDataReader(fn string, rs io.ReadSeeker) (*CounterDataReader, erro
 	if _, err := cdr.mr.Seek(hsz, io.SeekStart); err != nil {
 		return nil, err
 	}
-	// Read preamble for first segment.
+	// Read preamble for first segment. The reader is now positioned on
+	// segment 0, so count it: otherwise BeginNextSegment would try to
+	// re-enter it and read past the end of the file.
 	if err := cdr.readSegmentPreamble(); err != nil {
 		return nil, err
 	}
+	cdr.segCount = 1
 	return cdr, nil
 }
 
@@ -92,6 +100,17 @@ func (cdr *CounterDataReader) readFooter() error {
 	if cdr.ftr.NumSegments == 0 {
 		return fmt.Errorf("invalid counter data file (no segments)")
 	}
+	// Callers preallocate per segment, so bound the count by what the
+	// file could hold: every segment costs at least a segment header and
+	// a footer.
+	size, err := cdr.mr.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	minSegment := int64(unsafe.Sizeof(cdr.shdr)) + ftrSize
+	if int64(cdr.ftr.NumSegments) > size/minSegment {
+		return fmt.Errorf("counter data file declares %d segments but is only %d bytes", cdr.ftr.NumSegments, size)
+	}
 	return nil
 }
 
@@ -106,6 +125,30 @@ func (cdr *CounterDataReader) readSegmentPreamble() error {
 		fmt.Fprintf(os.Stderr, "=-= read counter segment header: %+v", cdr.shdr)
 		fmt.Fprintf(os.Stderr, " FcnEntries=0x%x StrTabLen=0x%x ArgsLen=0x%x\n",
 			cdr.shdr.FcnEntries, cdr.shdr.StrTabLen, cdr.shdr.ArgsLen)
+	}
+
+	// Each live function costs at least three encoded values (counter
+	// count, package index, function index): twelve bytes raw, three
+	// uleb128. An entry count larger than the rest of the file can hold
+	// is impossible. NumFunctionsInSegment is public and callers size
+	// slices from it, so bound it here.
+	cur, err := cdr.mr.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	end, err := cdr.mr.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err := cdr.mr.Seek(cur, io.SeekStart); err != nil {
+		return err
+	}
+	perFunc := int64(3)
+	if cdr.hdr.CFlavor == coverage.CtrRaw {
+		perFunc = 12
+	}
+	if cdr.shdr.FcnEntries > uint64((end-cur)/perFunc) {
+		return fmt.Errorf("segment declares %d functions but only %d bytes remain", cdr.shdr.FcnEntries, end-cur)
 	}
 
 	// Read string table and args.
@@ -130,39 +173,72 @@ func (cdr *CounterDataReader) readSegmentPreamble() error {
 	return nil
 }
 
-func (cdr *CounterDataReader) readStringTable() error {
-	b := make([]byte, cdr.shdr.StrTabLen)
-	nr, err := cdr.mr.Read(b)
+// checkSectionLen reports an error if a length taken from a segment
+// header exceeds the bytes remaining in the file. Counter data files are
+// read from shared directories, so a corrupt header must not be able to
+// drive a multi-gigabyte allocation.
+func (cdr *CounterDataReader) checkSectionLen(what string, n uint32) error {
+	cur, err := cdr.mr.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return err
 	}
-	if nr != int(cdr.shdr.StrTabLen) {
-		return fmt.Errorf("error: short read on string table")
+	end, err := cdr.mr.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err := cdr.mr.Seek(cur, io.SeekStart); err != nil {
+		return err
+	}
+	if int64(n) > end-cur {
+		return fmt.Errorf("%s length %d exceeds %d bytes remaining in file", what, n, end-cur)
+	}
+	return nil
+}
+
+func (cdr *CounterDataReader) readStringTable() error {
+	if err := cdr.checkSectionLen("string table", cdr.shdr.StrTabLen); err != nil {
+		return err
+	}
+	b := make([]byte, cdr.shdr.StrTabLen)
+	if _, err := io.ReadFull(cdr.mr, b); err != nil {
+		return fmt.Errorf("reading string table: %w", err)
 	}
 	slr := slicereader.NewReader(b, false /* not readonly */)
 	cdr.stab = stringtab.NewReader(slr)
-	cdr.stab.Read()
+	if err := cdr.stab.Read(); err != nil {
+		return fmt.Errorf("counter data string table: %w", err)
+	}
 	return nil
 }
 
 func (cdr *CounterDataReader) readArgs() error {
-	b := make([]byte, cdr.shdr.ArgsLen)
-	nr, err := cdr.mr.Read(b)
-	if err != nil {
+	if err := cdr.checkSectionLen("args table", cdr.shdr.ArgsLen); err != nil {
 		return err
 	}
-	if nr != int(cdr.shdr.ArgsLen) {
-		return fmt.Errorf("error: short read on args table")
+	b := make([]byte, cdr.shdr.ArgsLen)
+	if _, err := io.ReadFull(cdr.mr, b); err != nil {
+		return fmt.Errorf("reading args table: %w", err)
 	}
 	slr := slicereader.NewReader(b, false /* not readonly */)
 	sget := func() (string, error) {
 		kidx := slr.ReadULEB128()
-		if int(kidx) >= cdr.stab.Entries() {
-			return "", fmt.Errorf("malformed string table ref")
+		if err := slr.Err(); err != nil {
+			return "", fmt.Errorf("args table string ref: %w", err)
+		}
+		if kidx >= uint64(cdr.stab.Entries()) {
+			return "", fmt.Errorf("malformed string table ref %d (%d entries)", kidx, cdr.stab.Entries())
 		}
 		return cdr.stab.Get(uint32(kidx)), nil
 	}
 	nents := slr.ReadULEB128()
+	if err := slr.Err(); err != nil {
+		return fmt.Errorf("args table entry count: %w", err)
+	}
+	// Each entry costs at least two bytes, one uleb128 per key and value,
+	// so a count larger than the remaining bytes cannot be satisfied.
+	if rem := slr.Remaining(); nents > uint64(rem)/2 {
+		return fmt.Errorf("args table declares %d entries but only %d bytes remain", nents, rem)
+	}
 	cdr.args = make(map[string]string, int(nents))
 	for i := uint64(0); i < nents; i++ {
 		k, errk := sget()
@@ -182,6 +258,9 @@ func (cdr *CounterDataReader) readArgs() error {
 		argc, err := strconv.Atoi(argcs)
 		if err != nil {
 			return fmt.Errorf("malformed argc in counter data file args section")
+		}
+		if argc < 0 || argc > len(cdr.args) {
+			return fmt.Errorf("malformed argc %d in counter data file args section (%d args present)", argc, len(cdr.args))
 		}
 		cdr.osargs = make([]string, 0, argc)
 		for i := 0; i < argc; i++ {
@@ -206,6 +285,23 @@ func (cdr *CounterDataReader) readArgs() error {
 // empty list is returned).
 func (cdr *CounterDataReader) OsArgs() []string {
 	return cdr.osargs
+}
+
+// MetaHash returns the hash of the meta-data file that the counter data
+// in this file was produced against. Callers pair the two by this value.
+func (cdr *CounterDataReader) MetaHash() [16]byte {
+	return cdr.hdr.MetaHash
+}
+
+// Args returns the annotations recorded for the current segment,
+// including any the writer supplied beyond GOOS, GOARCH and the program
+// arguments. The result is a copy; the caller may modify it.
+func (cdr *CounterDataReader) Args() map[string]string {
+	args := make(map[string]string, len(cdr.args))
+	for k, v := range cdr.args {
+		args[k] = v
+	}
+	return args
 }
 
 // Goos returns the GOOS setting in effect for the "-cover" binary
@@ -240,7 +336,9 @@ func (cdr *CounterDataReader) NumSegments() uint32 {
 // BeginNextSegment sets up the reader to read the next segment,
 // returning TRUE if we do have another segment to read, or FALSE
 // if we're done with all the segments (also an error if
-// something went wrong).
+// something went wrong). NewCounterDataReader leaves the reader
+// positioned on segment 0, so callers read that segment directly and
+// use BeginNextSegment only to advance to the segments after it.
 func (cdr *CounterDataReader) BeginNextSegment() (bool, error) {
 	if cdr.segCount >= cdr.ftr.NumSegments {
 		return false, nil
@@ -282,13 +380,20 @@ func (cdr *CounterDataReader) NextFunc(p *FuncPayload) (bool, error) {
 		rdu32 = func() (uint32, error) {
 			var shift uint
 			var value uint64
-			for {
-				_, err := cdr.mr.Read(cdr.u8b)
-				if err != nil {
+			for n := 0; ; n++ {
+				// A uint32 needs at most five uleb128 bytes; more
+				// means the value is corrupt or does not fit.
+				if n >= 5 {
+					return 0, fmt.Errorf("malformed uleb128 counter value")
+				}
+				if _, err := io.ReadFull(cdr.mr, cdr.u8b); err != nil {
 					return 0, err
 				}
 				b := cdr.u8b[0]
 				value |= (uint64(b&0x7F) << shift)
+				if value > math.MaxUint32 {
+					return 0, fmt.Errorf("uleb128 counter value overflows uint32")
+				}
 				if b&0x80 == 0 {
 					break
 				}

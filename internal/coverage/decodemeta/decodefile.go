@@ -79,6 +79,21 @@ func (r *CoverageMetaFileReader) readFileHeader() error {
 		return fmt.Errorf("meta-data file with an unknown version %d (expected %d)", r.hdr.Version, coverage.MetaFileVersion)
 	}
 
+	// Bound allocations and package slices by the actual file size before
+	// trusting counts and offsets from the header.
+	info, err := r.f.Stat()
+	if err != nil {
+		return err
+	}
+	headerSize := uint64(binary.Size(r.hdr))
+	if r.hdr.TotalLength < headerSize || r.hdr.TotalLength > uint64(info.Size()) ||
+		r.hdr.Entries > (r.hdr.TotalLength-headerSize)/16 {
+		return fmt.Errorf("invalid meta-data file length or package count")
+	}
+	if uint64(r.hdr.StrTabOffset) != headerSize+16*r.hdr.Entries ||
+		uint64(r.hdr.StrTabOffset)+uint64(r.hdr.StrTabLength) > r.hdr.TotalLength {
+		return fmt.Errorf("invalid meta-data string table bounds")
+	}
 	// Read package offsets for good measure
 	r.pkgOffsets = make([]uint64, r.hdr.Entries)
 	for i := uint64(0); i < r.hdr.Entries; i++ {
@@ -89,30 +104,38 @@ func (r *CoverageMetaFileReader) readFileHeader() error {
 			return fmt.Errorf("insane pkg offset %d: %d > totlen %d",
 				i, r.pkgOffsets[i], r.hdr.TotalLength)
 		}
+		// Package payloads follow the string table, so an offset that
+		// lands inside the header, the offsets table or the string table
+		// would let a payload alias them.
+		if end := uint64(r.hdr.StrTabOffset) + uint64(r.hdr.StrTabLength); r.pkgOffsets[i] < end {
+			return fmt.Errorf("pkg offset %d: %d precedes end of string table %d",
+				i, r.pkgOffsets[i], end)
+		}
 	}
 	r.pkgLengths = make([]uint64, r.hdr.Entries)
 	for i := uint64(0); i < r.hdr.Entries; i++ {
 		if r.pkgLengths[i], err = r.rdUint64(); err != nil {
 			return err
 		}
-		if r.pkgLengths[i] > r.hdr.TotalLength {
+		if r.pkgLengths[i] > r.hdr.TotalLength-r.pkgOffsets[i] {
 			return fmt.Errorf("insane pkg length %d: %d > totlen %d",
 				i, r.pkgLengths[i], r.hdr.TotalLength)
 		}
 	}
 
-	// Read string table.
+	// Read string table. The length was bounded against the file size
+	// above, so this allocation is bounded too. Use io.ReadFull: a single
+	// Read on a bufio.Reader returns at most the buffered amount, which
+	// silently truncates string tables larger than the buffer.
 	b := make([]byte, r.hdr.StrTabLength)
-	nr, err := r.fileRdr.Read(b)
-	if err != nil {
-		return err
-	}
-	if nr != int(r.hdr.StrTabLength) {
-		return fmt.Errorf("error: short read on string table")
+	if _, err := io.ReadFull(r.fileRdr, b); err != nil {
+		return fmt.Errorf("reading string table: %w", err)
 	}
 	slr := slicereader.NewReader(b, false /* not readonly */)
 	r.strtab = stringtab.NewReader(slr)
-	r.strtab.Read()
+	if err := r.strtab.Read(); err != nil {
+		return fmt.Errorf("meta-data string table: %w", err)
+	}
 
 	if r.debug {
 		fmt.Fprintf(os.Stderr, "=-= read-in header is: %+v\n", *r)
@@ -208,6 +231,12 @@ func (r *CoverageMetaFileReader) GetPackagePayload(pkIdx uint32, payloadbuf []by
 	}
 
 	if r.fileView != nil {
+		// off and len were bounded against hdr.TotalLength when the
+		// header was read; the view itself may still be shorter.
+		if off+len > uint64(cap(r.fileView)) {
+			return nil, fmt.Errorf("pkg %d payload [%d,%d) exceeds %d-byte file view",
+				pkIdx, off, off+len, cap(r.fileView))
+		}
 		return r.fileView[off : off+len], nil
 	}
 

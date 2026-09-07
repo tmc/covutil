@@ -120,13 +120,37 @@ func NewReader(r *slicereader.Reader) *Reader {
 }
 
 // Read reads/decodes a string table using the reader provided.
-func (str *Reader) Read() {
-	numEntries := int(str.r.ReadULEB128())
-	str.strs = make([]string, 0, numEntries)
-	for idx := 0; idx < numEntries; idx++ {
-		slen := str.r.ReadULEB128()
-		str.strs = append(str.strs, str.r.ReadString(int64(slen)))
+// The table is treated as untrusted input: the entry count and each
+// string length are validated against the bytes actually available, so
+// a corrupt or hostile table reports an error instead of panicking or
+// allocating an arbitrary amount of memory.
+func (str *Reader) Read() error {
+	numEntries := str.r.ReadULEB128()
+	if err := str.r.Err(); err != nil {
+		return fmt.Errorf("string table entry count: %w", err)
 	}
+	// Every entry costs at least one byte for its length prefix, so a
+	// count larger than the remaining input cannot be satisfied. This
+	// bounds the allocation below by the size of the input.
+	if rem := str.r.Remaining(); numEntries > uint64(rem) {
+		return fmt.Errorf("string table declares %d entries but only %d bytes remain", numEntries, rem)
+	}
+	str.strs = make([]string, 0, numEntries)
+	for idx := uint64(0); idx < numEntries; idx++ {
+		slen := str.r.ReadULEB128()
+		if err := str.r.Err(); err != nil {
+			return fmt.Errorf("string table entry %d length: %w", idx, err)
+		}
+		if rem := str.r.Remaining(); slen > uint64(rem) {
+			return fmt.Errorf("string table entry %d declares %d bytes but only %d remain", idx, slen, rem)
+		}
+		s := str.r.ReadString(int64(slen))
+		if err := str.r.Err(); err != nil {
+			return fmt.Errorf("string table entry %d: %w", idx, err)
+		}
+		str.strs = append(str.strs, s)
+	}
+	return nil
 }
 
 // Entries returns the number of decoded entries in a string table.
@@ -134,7 +158,13 @@ func (str *Reader) Entries() int {
 	return len(str.strs)
 }
 
-// Get returns string 'idx' within the string table.
+// Get returns string 'idx' within the string table, or the empty
+// string if idx is out of range. Callers that need to distinguish a
+// genuinely empty string from a malformed index should validate the
+// index against Entries first.
 func (str *Reader) Get(idx uint32) string {
+	if uint64(idx) >= uint64(len(str.strs)) {
+		return ""
+	}
 	return str.strs[idx]
 }
