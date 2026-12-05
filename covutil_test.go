@@ -1587,3 +1587,41 @@ func TestHashMismatchResolution(t *testing.T) {
 
 	t.Logf("✓ Hash mismatch issue has been resolved - all pods loaded successfully")
 }
+
+func TestOpenByPackageNestedPaths(t *testing.T) {
+	var pkgs []coverage.PackageMeta
+	counters := make(map[PkgFuncKey][]uint32)
+	for _, path := range []string{"example.com/p", "example.com/p/q"} {
+		fd := coverage.FuncDesc{
+			PackagePath: path,
+			FuncName:    "F",
+			SrcFile:     "f.go",
+			Units:       []coverage.CoverableUnit{{StartLine: 1, EndLine: 2, NumStmt: 1}},
+		}
+		pkgs = append(pkgs, coverage.PackageMeta{Path: path, Name: "x", Functions: []coverage.FuncDesc{fd}})
+		counters[PkgFuncKey{PkgPath: path, FuncName: "F"}] = []uint32{1}
+	}
+	cs := &CoverageSet{Pods: []*Pod{{
+		ID:      "pod1",
+		Profile: &Profile{Meta: MetaFile{Packages: pkgs}, Counters: counters},
+	}}}
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"short", "by-package/example.com/p"},
+		{"long", "by-package/example.com/p/q"},
+		{"short pod", "by-package/example.com/p/pod1"},
+		{"long pod", "by-package/example.com/p/q/pod1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := cs.Open(tt.path)
+			if err != nil {
+				t.Fatalf("Open(%q): %v", tt.path, err)
+			}
+			f.Close()
+		})
+	}
+}

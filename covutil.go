@@ -1210,11 +1210,11 @@ func (cs *CoverageSet) openByPackagePath(parts []string, fullPath string) (fs.Fi
 	// We'll look for an exact match against known packages
 	allPackages := cs.getAllPackagePaths()
 
-	// Try progressively longer package paths
+	// Try the longest candidate first so a short package path cannot shadow a longer one.
 	var pkgPath string
 	var remainingParts []string
 
-	for i := 1; i <= len(parts); i++ {
+	for i := len(parts); i >= 1; i-- {
 		candidatePkgPath := strings.Join(parts[:i], "/")
 		for _, pkg := range allPackages {
 			if pkg == candidatePkgPath {
@@ -1265,8 +1265,8 @@ func (cs *CoverageSet) openFunctionsPath(parts []string, fullPath string) (fs.Fi
 	var pkgPath string
 	var functionName string
 
-	// Try progressively longer package paths
-	for i := 1; i <= len(parts); i++ {
+	// Try the longest candidate first so a short package path cannot shadow a longer one.
+	for i := len(parts); i >= 1; i-- {
 		candidatePkgPath := strings.Join(parts[:i], "/")
 		for _, pkg := range allPackages {
 			if pkg == candidatePkgPath {
