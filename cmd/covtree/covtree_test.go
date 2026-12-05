@@ -82,7 +82,10 @@ func TestCovtreeDebugWithTestData(t *testing.T) {
 
 // Integration tests using real Sprig coverage data
 func TestCovtreeIntegrationWithSprig(t *testing.T) {
-	sprigCovPath := "/Users/tmc/go/src/github.com/Masterminds/sprig/coverage/per-test"
+	sprigCovPath := os.Getenv("COVUTIL_SPRIG_COV_DIR")
+	if sprigCovPath == "" {
+		t.Skip("COVUTIL_SPRIG_COV_DIR not set")
+	}
 
 	// Check if Sprig coverage data exists
 	if _, err := os.Stat(sprigCovPath); os.IsNotExist(err) {
@@ -125,7 +128,10 @@ func TestCovtreeIntegrationWithSprig(t *testing.T) {
 }
 
 func TestCovtreePercentWithSprig(t *testing.T) {
-	sprigCovPath := "/Users/tmc/go/src/github.com/Masterminds/sprig/coverage/per-test"
+	sprigCovPath := os.Getenv("COVUTIL_SPRIG_COV_DIR")
+	if sprigCovPath == "" {
+		t.Skip("COVUTIL_SPRIG_COV_DIR not set")
+	}
 
 	if _, err := os.Stat(sprigCovPath); os.IsNotExist(err) {
 		t.Skip("Sprig coverage data not available")
@@ -168,7 +174,10 @@ func TestCovtreePercentWithSprig(t *testing.T) {
 }
 
 func TestCovtreeJsonWithSprig(t *testing.T) {
-	sprigCovPath := "/Users/tmc/go/src/github.com/Masterminds/sprig/coverage/per-test"
+	sprigCovPath := os.Getenv("COVUTIL_SPRIG_COV_DIR")
+	if sprigCovPath == "" {
+		t.Skip("COVUTIL_SPRIG_COV_DIR not set")
+	}
 
 	if _, err := os.Stat(sprigCovPath); os.IsNotExist(err) {
 		t.Skip("Sprig coverage data not available")
@@ -204,7 +213,10 @@ func TestCovtreeJsonWithSprig(t *testing.T) {
 }
 
 func TestCovtreeFuncWithSprig(t *testing.T) {
-	sprigCovPath := "/Users/tmc/go/src/github.com/Masterminds/sprig/coverage/per-test"
+	sprigCovPath := os.Getenv("COVUTIL_SPRIG_COV_DIR")
+	if sprigCovPath == "" {
+		t.Skip("COVUTIL_SPRIG_COV_DIR not set")
+	}
 
 	if _, err := os.Stat(sprigCovPath); os.IsNotExist(err) {
 		t.Skip("Sprig coverage data not available")

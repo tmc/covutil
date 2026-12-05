@@ -181,7 +181,10 @@ func TestParseFilterFromQuery(t *testing.T) {
 }
 
 func TestCovtreeWebWithSprig(t *testing.T) {
-	sprigCovPath := "/Users/tmc/go/src/github.com/Masterminds/sprig/coverage/per-test"
+	sprigCovPath := os.Getenv("COVUTIL_SPRIG_COV_DIR")
+	if sprigCovPath == "" {
+		t.Skip("COVUTIL_SPRIG_COV_DIR not set")
+	}
 
 	// Check if Sprig coverage data exists
 	if _, err := os.Stat(sprigCovPath); os.IsNotExist(err) {
