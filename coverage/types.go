@@ -270,7 +270,7 @@ type FormatterAPI interface {
 
 // FormatterWrapper wraps the internal formatter to implement FormatterAPI
 type FormatterWrapper struct {
-	formatter *InternalFormatter
+	formatter InternalFormatter
 	mode      icoverage.CounterMode
 }
 
@@ -285,29 +285,29 @@ type InternalFormatter interface {
 
 func NewFormatterWrapper(formatter InternalFormatter, mode icoverage.CounterMode) *FormatterWrapper {
 	return &FormatterWrapper{
-		formatter: &formatter,
+		formatter: formatter,
 		mode:      mode,
 	}
 }
 
 func (fw *FormatterWrapper) SetPackage(importpath string) {
-	(*fw.formatter).SetPackage(importpath)
+	fw.formatter.SetPackage(importpath)
 }
 
 func (fw *FormatterWrapper) AddUnit(file string, fname string, isfnlit bool, unit icoverage.CoverableUnit, count uint32) {
-	(*fw.formatter).AddUnit(file, fname, isfnlit, unit, count)
+	fw.formatter.AddUnit(file, fname, isfnlit, unit, count)
 }
 
 func (fw *FormatterWrapper) EmitTextual(pkgs []string, w io.Writer) error {
-	return (*fw.formatter).EmitTextual(pkgs, w)
+	return fw.formatter.EmitTextual(pkgs, w)
 }
 
 func (fw *FormatterWrapper) EmitPercent(w io.Writer, pkgs []string, inpkgs string, noteEmpty bool, aggregate bool) error {
-	return (*fw.formatter).EmitPercent(w, pkgs, inpkgs, noteEmpty, aggregate)
+	return fw.formatter.EmitPercent(w, pkgs, inpkgs, noteEmpty, aggregate)
 }
 
 func (fw *FormatterWrapper) EmitFuncs(w io.Writer) error {
-	return (*fw.formatter).EmitFuncs(w)
+	return fw.formatter.EmitFuncs(w)
 }
 
 func (fw *FormatterWrapper) Mode() icoverage.CounterMode {
