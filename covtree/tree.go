@@ -635,7 +635,13 @@ func (ct *CoverageTree) addToDirectoryTree(pkg *PackageNode) {
 
 func (ct *CoverageTree) calculateCoverage() {
 	for _, pkg := range ct.Packages {
+		pkg.TotalLines = 0
+		pkg.CoveredLines = 0
+		pkg.CoverageRate = 0
 		for _, fn := range pkg.Functions {
+			fn.TotalLines = 0
+			fn.CoveredLines = 0
+			fn.CoverageRate = 0
 			for _, unit := range fn.Units {
 				fn.TotalLines += int(unit.EndLine - unit.StartLine + 1)
 				if unit.Covered {
@@ -657,6 +663,8 @@ func (ct *CoverageTree) calculateCoverage() {
 }
 
 func (ct *CoverageTree) calculateDirectoryCoverage(dir *DirectoryNode) {
+	dir.TotalLines = 0
+	dir.CoveredLines = 0
 	for _, child := range dir.Children {
 		ct.calculateDirectoryCoverage(child)
 		dir.TotalLines += child.TotalLines
