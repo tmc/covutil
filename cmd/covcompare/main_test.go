@@ -116,15 +116,37 @@ func captureStdout(t *testing.T, f func()) string {
 		t.Fatal(err)
 	}
 	os.Stdout = w
+	defer func() {
+		os.Stdout = old
+		w.Close()
+		r.Close()
+	}()
 
-	f()
-
-	w.Close()
-	os.Stdout = old
-
+	// Drain while the command writes: output can exceed the pipe capacity.
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, r); err != nil {
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&buf, r)
+		done <- err
+	}()
+	f()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	return buf.String()
+}
+
+func TestCaptureStdoutLarge(t *testing.T) {
+	want := strings.Repeat("coverage output\n", 1<<16)
+	got := captureStdout(t, func() {
+		if _, err := io.WriteString(os.Stdout, want); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got != want {
+		t.Fatalf("captured %d bytes, want %d", len(got), len(want))
+	}
 }
