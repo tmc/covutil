@@ -45,12 +45,10 @@ func TestCovforestCommands(t *testing.T) {
 		{"help summary", []string{"help", "summary"}, false},
 		{"help serve", []string{"help", "serve"}, false},
 		{"help prune", []string{"help", "prune"}, false},
-		{"help sync", []string{"help", "sync"}, false},
 		{"add no args", []string{"add"}, true},
 		{"list empty forest", []string{"list"}, false},
 		{"summary empty forest", []string{"summary"}, false},
 		{"prune empty forest", []string{"prune"}, false},
-		{"sync not implemented", []string{"sync"}, true},
 	}
 
 	for _, tt := range tests {

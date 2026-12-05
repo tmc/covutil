@@ -16,7 +16,6 @@
 //	summary		show summary statistics across all trees
 //	serve		start HTTP server for exploring the forest
 //	prune		remove old or invalid coverage trees
-//	sync		synchronize trees from remote sources
 //	help		show help for a command
 //
 // Use "covforest help <command>" for more information about a command.
@@ -155,7 +154,6 @@ var commands = []*Command{
 	cmdSummary,
 	cmdServe,
 	cmdPrune,
-	cmdSync,
 }
 
 func init() {
