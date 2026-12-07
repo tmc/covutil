@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/tmc/covutil"
 	"github.com/tmc/covutil/covtree"
 )
 
@@ -432,5 +435,148 @@ func TestIntegrationIndex(t *testing.T) {
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {
 		t.Errorf("index content-type = %q", ct)
+	}
+}
+
+func writeSyntheticPkgProfile(t *testing.T, dir, pkgPath string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &covutil.Profile{
+		Meta: covutil.MetaFile{
+			Mode:        covutil.ModeCount,
+			Granularity: covutil.GranularityBlock,
+			Packages: []covutil.PackageMeta{
+				{
+					Path:       pkgPath,
+					Name:       filepath.Base(pkgPath),
+					ModulePath: "example.com",
+					Functions: []covutil.FuncDesc{
+						{
+							PackagePath: pkgPath,
+							FuncName:    "Run",
+							SrcFile:     pkgPath + "/run.go",
+							Units: []covutil.CoverableUnit{
+								{StartLine: 1, StartCol: 1, EndLine: 5, EndCol: 2, NumStmt: 2},
+							},
+						},
+					},
+				},
+			},
+		},
+		Counters: map[covutil.PkgFuncKey][]uint32{
+			{PkgPath: pkgPath, FuncName: "Run"}: {1},
+		},
+	}
+	if err := covutil.WriteProfileToDirectory(dir, p); err != nil {
+		t.Fatalf("WriteProfileToDirectory(%s): %v", dir, err)
+	}
+}
+
+func writeTestManifest(t *testing.T, dir string, m commandManifest) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntegrationScriptsManifestAlignment(t *testing.T) {
+	root := t.TempDir()
+	scriptsDir := filepath.Join(root, "scripts")
+	covRoot := filepath.Join(root, "cov")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptContent := `# Script with skipped [cond], negated ! exec, executed [cond], and background &
+[windows] exec myapp skipped
+! exec myapp fail --bad
+[unix] exec myapp run
+exec myapp serve &
+wait
+`
+	if err := os.WriteFile(filepath.Join(scriptsDir, "align.txtar"), []byte(scriptContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptCovDir := filepath.Join(covRoot, "align")
+
+	// cmd-0: "! exec myapp fail --bad" (line 3) — line 2 was skipped by [windows].
+	cmd0 := filepath.Join(scriptCovDir, "cmd-0")
+	writeSyntheticPkgProfile(t, cmd0, "example.com/failpkg")
+	writeTestManifest(t, cmd0, commandManifest{
+		Index:     0,
+		Cmd:       "exec",
+		Args:      []string{"myapp", "fail", "--bad"},
+		ExitCode:  2,
+		PodStatus: "ok",
+	})
+
+	// cmd-1: "[unix] exec myapp run" (line 4)
+	cmd1 := filepath.Join(scriptCovDir, "cmd-1")
+	writeSyntheticPkgProfile(t, cmd1, "example.com/runpkg")
+	writeTestManifest(t, cmd1, commandManifest{
+		Index:     1,
+		Cmd:       "exec",
+		Args:      []string{"myapp", "run"},
+		ExitCode:  0,
+		PodStatus: "ok",
+	})
+
+	// cmd-2: "exec myapp serve &" (line 5)
+	cmd2 := filepath.Join(scriptCovDir, "cmd-2")
+	writeSyntheticPkgProfile(t, cmd2, "example.com/servepkg")
+	writeTestManifest(t, cmd2, commandManifest{
+		Index:     2,
+		Cmd:       "exec",
+		Args:      []string{"myapp", "serve"},
+		ExitCode:  0,
+		PodStatus: "ok",
+	})
+
+	scripts, err := loadScripts(filepath.Join(scriptsDir, "*.txtar"), nil, covRoot)
+	if err != nil {
+		t.Fatalf("loadScripts: %v", err)
+	}
+
+	ts := setupServer(t, &ServerState{Tree: newTestTree(), Scripts: scripts})
+	defer ts.Close()
+
+	var info ScriptInfo
+	resp := getJSON(t, ts.URL+"/api/scripts?name=align", &info)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if len(info.Lines) != 6 {
+		t.Fatalf("lines = %d, want 6", len(info.Lines))
+	}
+
+	// Line 2 ("[windows] exec myapp skipped"): skipped, must have no coverage.
+	if len(info.Lines[1].Coverage) != 0 {
+		t.Errorf("line 2 (skipped [cond] exec) got coverage %+v, want none", info.Lines[1].Coverage)
+	}
+	// Line 3 ("! exec myapp fail --bad"): example.com/failpkg.
+	if len(info.Lines[2].Coverage) != 1 || info.Lines[2].Coverage[0].ImportPath != "example.com/failpkg" {
+		t.Errorf("line 3 (! exec) coverage = %+v, want example.com/failpkg", info.Lines[2].Coverage)
+	}
+	// Line 4 ("[unix] exec myapp run"): example.com/runpkg.
+	if len(info.Lines[3].Coverage) != 1 || info.Lines[3].Coverage[0].ImportPath != "example.com/runpkg" {
+		t.Errorf("line 4 ([cond] exec) coverage = %+v, want example.com/runpkg", info.Lines[3].Coverage)
+	}
+	// Line 5 ("exec myapp serve &"): example.com/servepkg.
+	if len(info.Lines[4].Coverage) != 1 || info.Lines[4].Coverage[0].ImportPath != "example.com/servepkg" {
+		t.Errorf("line 5 (exec &) coverage = %+v, want example.com/servepkg", info.Lines[4].Coverage)
+	}
+	// Line 6 ("wait"): no coverage.
+	if len(info.Lines[5].Coverage) != 0 {
+		t.Errorf("line 6 (wait) got coverage %+v, want none", info.Lines[5].Coverage)
 	}
 }

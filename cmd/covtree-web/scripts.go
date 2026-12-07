@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -137,9 +139,23 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 	return scripts, nil
 }
 
+// commandManifest mirrors the JSON written to cmd-N/manifest.json by scripttest.
+type commandManifest struct {
+	Index     int      `json:"index"`
+	Cmd       string   `json:"cmd"`
+	Args      []string `json:"args"`
+	ExitCode  int      `json:"exit_code"`
+	PodStatus string   `json:"pod_status"`
+	PodError  string   `json:"pod_error,omitempty"`
+}
+
 // loadPerCommandCoverage scans scriptCovDir for cmd-N/ subdirectories
-// and attaches coverage data to the corresponding exec lines in the script.
-// Command indices are assigned in order of exec/condition lines.
+// and attaches coverage data to the corresponding lines in the script.
+// When cmd-N/manifest.json is present, commands are matched by command text
+// and arguments so negated commands ("! exec"), skipped conditional commands
+// ("[cond] exec"), and background commands ("exec &") align accurately.
+// Legacy cmd-N/ directories without manifest.json fall back to positional
+// matching against "exec " lines.
 func loadPerCommandCoverage(info *ScriptInfo) {
 	if info.CoverDir == "" {
 		return
@@ -170,41 +186,175 @@ func loadPerCommandCoverage(info *ScriptInfo) {
 		return
 	}
 
-	// Build index of exec lines (commands that run external binaries).
-	// The Nth exec line in the script corresponds to cmd-N/.
+	// Precompute parsed command tokens for manifest-based matching and
+	// positional exec line indices for legacy fallback.
+	lineTokens := make([][]string, len(info.Lines))
 	var execLineIndices []int
 	for i, line := range info.Lines {
+		if line.Kind == "command" || line.Kind == "condition" {
+			lineTokens[i] = parseScriptCommand(line.Text)
+		}
 		if line.Kind == "command" && strings.HasPrefix(strings.TrimSpace(line.Text), "exec ") {
 			execLineIndices = append(execLineIndices, i)
 		}
 	}
 
-	// Correlate: cmd-N maps to the Nth exec line.
-	for _, d := range dirs {
-		if d.index >= len(execLineIndices) {
-			break
-		}
-		lineIdx := execLineIndices[d.index]
+	matchedLines := make([]bool, len(info.Lines))
+	nextSearchLine := 0
 
-		tree := covtree.NewCoverageTree()
-		if err := tree.LoadFromNestedRepository(d.path); err != nil {
+	for _, d := range dirs {
+		if m, ok := readCommandManifest(d.path); ok {
+			want := manifestTokens(m)
+			if len(want) == 0 {
+				continue
+			}
+			lineIdx := findMatchingScriptLine(lineTokens, matchedLines, nextSearchLine, want)
+			if lineIdx < 0 {
+				continue
+			}
+			matchedLines[lineIdx] = true
+			if lineIdx >= nextSearchLine {
+				nextSearchLine = lineIdx + 1
+			}
+			if m.PodStatus == "absent" || m.PodStatus == "load_error" {
+				continue
+			}
+			if cov := loadDirCoverage(d.path); len(cov) > 0 {
+				info.Lines[lineIdx].Coverage = cov
+			}
 			continue
 		}
 
-		var coverage []PackageCoverage
-		for _, pkg := range tree.Packages {
-			coverage = append(coverage, PackageCoverage{
-				ImportPath:   pkg.ImportPath,
-				CoverageRate: pkg.CoverageRate,
-				CoveredLines: pkg.CoveredLines,
-				TotalLines:   pkg.TotalLines,
-			})
+		// Legacy fallback: cmd-N maps to the Nth "exec " line.
+		if d.index >= len(execLineIndices) {
+			continue
 		}
-		sort.Slice(coverage, func(i, j int) bool {
-			return coverage[i].ImportPath < coverage[j].ImportPath
-		})
-		info.Lines[lineIdx].Coverage = coverage
+		lineIdx := execLineIndices[d.index]
+		if cov := loadDirCoverage(d.path); len(cov) > 0 {
+			info.Lines[lineIdx].Coverage = cov
+		}
 	}
+}
+
+func readCommandManifest(dir string) (commandManifest, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return commandManifest{}, false
+	}
+	var m commandManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return commandManifest{}, false
+	}
+	return m, true
+}
+
+func manifestTokens(m commandManifest) []string {
+	if len(m.Args) > 0 {
+		tokens := make([]string, 0, 1+len(m.Args))
+		tokens = append(tokens, m.Cmd)
+		tokens = append(tokens, m.Args...)
+		return tokens
+	}
+	if m.Cmd != "" {
+		return parseScriptCommand(m.Cmd)
+	}
+	return nil
+}
+
+func findMatchingScriptLine(lineTokens [][]string, matched []bool, start int, want []string) int {
+	for i := start; i < len(lineTokens); i++ {
+		if !matched[i] && slices.Equal(lineTokens[i], want) {
+			return i
+		}
+	}
+	for i := 0; i < start && i < len(lineTokens); i++ {
+		if !matched[i] && slices.Equal(lineTokens[i], want) {
+			return i
+		}
+	}
+	return -1
+}
+
+// parseScriptCommand tokenizes a scripttest line, stripping leading [cond]
+// guards, leading "!" negation, trailing "&" background markers, and trailing
+// comments. Single-quoted strings follow rsc.io/script conventions (” escapes ').
+func parseScriptCommand(line string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	inQuote := false
+
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inQuote {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					cur.WriteByte('\'')
+					i++
+				} else {
+					inQuote = false
+				}
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			if !inToken {
+				goto done
+			}
+			cur.WriteByte(c)
+		case ' ', '\t', '\r':
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'':
+			inQuote = true
+			inToken = true
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+
+done:
+	for len(tokens) > 0 && strings.HasPrefix(tokens[0], "[") && strings.HasSuffix(tokens[0], "]") {
+		tokens = tokens[1:]
+	}
+	if len(tokens) > 0 && tokens[0] == "!" {
+		tokens = tokens[1:]
+	}
+	if len(tokens) > 0 && tokens[len(tokens)-1] == "&" {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+func loadDirCoverage(dir string) []PackageCoverage {
+	tree := covtree.NewCoverageTree()
+	if err := tree.LoadFromNestedRepository(dir); err != nil {
+		return nil
+	}
+
+	var coverage []PackageCoverage
+	for _, pkg := range tree.Packages {
+		coverage = append(coverage, PackageCoverage{
+			ImportPath:   pkg.ImportPath,
+			CoverageRate: pkg.CoverageRate,
+			CoveredLines: pkg.CoveredLines,
+			TotalLines:   pkg.TotalLines,
+		})
+	}
+	sort.Slice(coverage, func(i, j int) bool {
+		return coverage[i].ImportPath < coverage[j].ImportPath
+	})
+	return coverage
 }
 
 // correlatePackages returns package import paths from the coverage tree
