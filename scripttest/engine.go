@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,9 +33,15 @@ type CommandHook func(ctx context.Context, phase Phase, cmd string, exitCode int
 
 // CommandCoverage holds per-command coverage data collected via command hooks.
 type CommandCoverage struct {
-	Command  string
-	Coverage *covutil.Pod
+	Index     int
+	Command   string
+	ExitCode  int
+	PodStatus string
+	PodError  string
+	Coverage  *covutil.Pod
 }
+
+var errNoCoverageFiles = errors.New("no coverage files")
 
 // CollectionMode defines how coverage data is collected during script execution.
 type CollectionMode string
@@ -52,17 +59,18 @@ const (
 
 // CoverageEngine provides scripttest execution with integrated coverage collection.
 type CoverageEngine struct {
-	mode         CollectionMode
-	isolation    bool
-	timeout      time.Duration
-	workDir      string
-	coverageDir  string
-	environment  map[string]string
-	binaries     map[string]string // name -> path to instrumented binary
-	commandHook         CommandHook
-	perCommandCoverage  bool
-	mu                  sync.RWMutex
-	coverageData []*covutil.Pod
+	mode               CollectionMode
+	isolation          bool
+	timeout            time.Duration
+	workDir            string
+	coverageDir        string
+	environment        map[string]string
+	binaries           map[string]string // name -> path to instrumented binary
+	commandHook        CommandHook
+	perCommandCoverage bool
+	commandNames       []string
+	mu                 sync.RWMutex
+	coverageData       []*covutil.Pod
 }
 
 // Result represents the outcome of a script execution.
@@ -136,6 +144,28 @@ func WithPerCommandCoverage() Option {
 	return func(e *CoverageEngine) {
 		e.perCommandCoverage = true
 	}
+}
+
+// WithCommandCoverage enables per-command coverage collection for the named
+// script commands (e.g. "exec", "mycmd"). Callers can use this to wrap custom
+// SUT-invoking script.Cmd implementations without wrapping built-ins like
+// cmp or grep. If no names are provided, it defaults to "exec".
+func WithCommandCoverage(names ...string) Option {
+	return func(e *CoverageEngine) {
+		e.perCommandCoverage = true
+		if len(names) == 0 {
+			e.commandNames = []string{"exec"}
+			return
+		}
+		e.commandNames = append([]string(nil), names...)
+	}
+}
+
+func (e *CoverageEngine) wrappedCommandNames() []string {
+	if len(e.commandNames) == 0 {
+		return []string{"exec"}
+	}
+	return e.commandNames
 }
 
 // WithInstrumentedBinaries adds pre-built coverage-instrumented binaries
@@ -249,7 +279,7 @@ func (e *CoverageEngine) RunScript(name, content string) (*Result, error) {
 	var cmdCoverages []CommandCoverage
 	var cmdMu sync.Mutex
 	if e.perCommandCoverage {
-		wrapExecCmd(engine, e.commandHook, coverDir, &cmdMu, &cmdCoverages, func(dir string) (*covutil.Pod, error) {
+		wrapCommands(engine, e.wrappedCommandNames(), e.commandHook, coverDir, &cmdMu, &cmdCoverages, func(dir string) (*covutil.Pod, error) {
 			return e.loadCoverageFromDir(dir)
 		})
 	}
@@ -338,7 +368,7 @@ func (e *CoverageEngine) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
 		return nil, fmt.Errorf("reading coverage dir: %w", err)
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("no coverage files in %s", dir)
+		return nil, fmt.Errorf("%w in %s", errNoCoverageFiles, dir)
 	}
 
 	set, err := covutil.LoadCoverageSet(os.DirFS(dir))
@@ -346,7 +376,7 @@ func (e *CoverageEngine) loadCoverageFromDir(dir string) (*covutil.Pod, error) {
 		return nil, fmt.Errorf("loading coverage set from %s: %w", dir, err)
 	}
 	if len(set.Pods) == 0 {
-		return nil, fmt.Errorf("no coverage pods found in %s", dir)
+		return nil, fmt.Errorf("%w in %s", errNoCoverageFiles, dir)
 	}
 
 	// Return the first pod, enriched with engine labels.
@@ -384,11 +414,11 @@ func (e *CoverageEngine) GetStats() map[string]any {
 	defer e.mu.RUnlock()
 
 	return map[string]any{
-		"mode":          string(e.mode),
-		"isolation":     e.isolation,
-		"timeout":       e.timeout.String(),
-		"tests_run":     len(e.coverageData),
-		"coverage_dir":  e.coverageDir,
-		"work_dir":      e.workDir,
+		"mode":         string(e.mode),
+		"isolation":    e.isolation,
+		"timeout":      e.timeout.String(),
+		"tests_run":    len(e.coverageData),
+		"coverage_dir": e.coverageDir,
+		"work_dir":     e.workDir,
 	}
 }
