@@ -21,6 +21,8 @@ const (
 	AttributorScriptCommand AttributorKind = "script-command"
 	AttributorGoTest        AttributorKind = "go-test"
 	AttributorPackageRun    AttributorKind = "package-run"
+	AttributorFuzzTarget    AttributorKind = "fuzz-target"
+	AttributorFuzzSeed      AttributorKind = "fuzz-seed"
 )
 
 // Attributor identifies the source of attributed coverage.

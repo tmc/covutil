@@ -189,6 +189,8 @@ func TestAttributorKindConstants(t *testing.T) {
 		{AttributorScriptCommand, "script-command"},
 		{AttributorGoTest, "go-test"},
 		{AttributorPackageRun, "package-run"},
+		{AttributorFuzzTarget, "fuzz-target"},
+		{AttributorFuzzSeed, "fuzz-seed"},
 	}
 	for _, tt := range tests {
 		if string(tt.kind) != tt.want {
