@@ -231,6 +231,24 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 		.src-view .src-line { white-space: pre; }
 		.src-view .src-line:hover { background: rgba(255, 255, 255, 0.05); }
+		.src-view .src-line.src-clickable { cursor: pointer; }
+		.src-view .src-line.attr-open { background: rgba(255, 255, 255, 0.08); }
+		.attr-drawer {
+			background: rgb(15, 15, 15);
+			border-left: 2px solid rgb(80, 80, 80);
+			margin: 0 0 2px 10ch;
+			padding: 3px 8px;
+			font-size: 11px;
+			line-height: 1.5;
+			color: rgb(160, 160, 160);
+			white-space: pre;
+		}
+		.attr-sole { color: rgb(255, 200, 80); }
+		.attr-kind { color: rgb(100, 100, 100); }
+		.attr-parent { color: rgb(128, 200, 128); }
+		.attr-id { color: rgb(200, 200, 200); }
+		.attr-count { color: rgb(128, 180, 128); }
+		.attr-empty { color: rgb(100, 100, 100); }
 		.src-view .src-num {
 			color: rgb(80, 80, 80);
 			display: inline-block;
@@ -448,6 +466,11 @@ const indexTemplate = `<!DOCTYPE html>
 
 		var hasSource = {{.HasSource}};
 		var sourceCache = {};
+		var attrCache = {};
+
+		function escapeHTML(s) {
+			return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+		}
 
 		function togglePkg(id) {
 			var el = document.getElementById('fns-' + id);
@@ -510,7 +533,7 @@ const indexTemplate = `<!DOCTYPE html>
 					lineBlocks[ln].push(b);
 				}
 			});
-			var html = '<div class="src-view">';
+			var html = '<div class="src-view" data-file="' + escapeHTML(data.file || '') + '">';
 			lines.forEach(function(line, i) {
 				var num = i + 1;
 				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -518,8 +541,10 @@ const indexTemplate = `<!DOCTYPE html>
 				var countStr = '     ';
 				var countCls = 'src-count';
 				var title = '';
+				var clickable = false;
 				if (lineCov[num] !== undefined) {
 					cls = lineCov[num] > 0 ? 'src-cov' : 'src-uncov';
+					clickable = lineCov[num] > 0;
 					countStr = String(lineCov[num]).padStart(5, ' ');
 					countCls = 'src-count has-count';
 					var blks = lineBlocks[num] || [];
@@ -533,9 +558,75 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 				}
 				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
-				html += '<div class="src-line" data-line="' + num + '"' + titleAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
+				var lineCls = clickable ? 'src-line src-clickable' : 'src-line';
+				var clickAttr = clickable ? ' onclick="toggleAttrDrawer(this)"' : '';
+				html += '<div class="' + lineCls + '" data-line="' + num + '"' + titleAttr + clickAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
 			});
 			html += '</div>';
+			return html;
+		}
+
+		function toggleAttrDrawer(lineEl) {
+			var next = lineEl.nextElementSibling;
+			if (next && next.classList.contains('attr-drawer')) {
+				next.remove();
+				lineEl.classList.remove('attr-open');
+				return;
+			}
+			var srcView = lineEl.closest('.src-view');
+			var file = srcView ? srcView.getAttribute('data-file') : '';
+			var line = lineEl.getAttribute('data-line');
+			if (!file || !line) return;
+
+			var drawer = document.createElement('div');
+			drawer.className = 'attr-drawer';
+			drawer.innerHTML = '<span class="attr-empty">loading...</span>';
+			lineEl.insertAdjacentElement('afterend', drawer);
+			lineEl.classList.add('attr-open');
+
+			var cacheKey = file + ':' + line;
+			if (attrCache[cacheKey]) {
+				drawer.innerHTML = renderAttrDrawer(attrCache[cacheKey]);
+				return;
+			}
+			fetch('/api/attributors?file=' + encodeURIComponent(file) + '&line=' + encodeURIComponent(line))
+				.then(function(r) {
+					if (!r.ok) throw new Error('HTTP ' + r.status);
+					return r.json();
+				})
+				.then(function(data) {
+					attrCache[cacheKey] = data;
+					drawer.innerHTML = renderAttrDrawer(data);
+				})
+				.catch(function(err) {
+					drawer.innerHTML = '<span class="error-msg">error: ' + escapeHTML(err.message) + '</span>';
+				});
+		}
+
+		function renderAttrDrawer(data) {
+			var list = (data && data.attributors) ? data.attributors : [];
+			if (list.length === 0) {
+				return '<span class="attr-empty">no attributors</span>';
+			}
+			var html = '';
+			if (!data.sole_owner) {
+				html += '<div class="attr-kind">attributors (' + list.length + '):</div>';
+			}
+			list.forEach(function(a) {
+				var label = a.display || a.id;
+				html += '<div>';
+				if (data.sole_owner) {
+					html += '<span class="attr-sole">[sole owner]</span> ';
+				} else {
+					html += '  ';
+				}
+				html += '<span class="attr-kind">' + escapeHTML(a.kind) + '</span>  ';
+				if (a.parent) {
+					html += '<span class="attr-parent">' + escapeHTML(a.parent) + '</span>  ';
+				}
+				html += '<span class="attr-id">' + escapeHTML(label) + '</span>  ' +
+					'<span class="attr-count">(' + a.count + 'x)</span></div>';
+			});
 			return html;
 		}
 

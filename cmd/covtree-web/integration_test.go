@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/tmc/covutil"
 	"github.com/tmc/covutil/covtree"
+	"github.com/tmc/covutil/covtree/attribution"
 )
 
 // newTestTree builds a CoverageTree with two packages for testing.
@@ -578,5 +580,184 @@ wait
 	// Line 6 ("wait"): no coverage.
 	if len(info.Lines[5].Coverage) != 0 {
 		t.Errorf("line 6 (wait) got coverage %+v, want none", info.Lines[5].Coverage)
+	}
+}
+
+func writeBlockProfile(t *testing.T, dir, pkgPath, srcFile string, units []covutil.CoverableUnit, counts []uint32) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := &covutil.Profile{
+		Meta: covutil.MetaFile{
+			Mode:        covutil.ModeCount,
+			Granularity: covutil.GranularityBlock,
+			Packages: []covutil.PackageMeta{
+				{
+					Path:       pkgPath,
+					Name:       filepath.Base(pkgPath),
+					ModulePath: "example.com",
+					Functions: []covutil.FuncDesc{
+						{
+							PackagePath: pkgPath,
+							FuncName:    "Run",
+							SrcFile:     srcFile,
+							Units:       units,
+						},
+					},
+				},
+			},
+		},
+		Counters: map[covutil.PkgFuncKey][]uint32{
+			{PkgPath: pkgPath, FuncName: "Run"}: counts,
+		},
+	}
+	if err := covutil.WriteProfileToDirectory(dir, p); err != nil {
+		t.Fatalf("WriteProfileToDirectory(%s): %v", dir, err)
+	}
+}
+
+func TestIntegrationAPIAttributors(t *testing.T) {
+	root := t.TempDir()
+	scriptsDir := filepath.Join(root, "scripts")
+	covRoot := filepath.Join(root, "cov")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	alphaScript := "exec myapp init\nexec myapp run\n"
+	betaScript := "exec myapp check\n"
+	if err := os.WriteFile(filepath.Join(scriptsDir, "alpha.txtar"), []byte(alphaScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "beta.txtar"), []byte(betaScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		pkgPath = "example.com/app"
+		srcFile = "example.com/app/app.go"
+	)
+	units := []covutil.CoverableUnit{
+		{StartLine: 1, StartCol: 1, EndLine: 5, EndCol: 2, NumStmt: 2},
+		{StartLine: 10, StartCol: 1, EndLine: 15, EndCol: 2, NumStmt: 2},
+		{StartLine: 20, StartCol: 1, EndLine: 25, EndCol: 2, NumStmt: 2},
+		{StartLine: 30, StartCol: 1, EndLine: 35, EndCol: 2, NumStmt: 2},
+	}
+
+	// alpha cmd-0 hits block 0 (count 2) and block 1 (count 1).
+	alphaCmd0 := filepath.Join(covRoot, "alpha", "cmd-0")
+	writeBlockProfile(t, alphaCmd0, pkgPath, srcFile, units, []uint32{2, 1, 0, 0})
+	writeTestManifest(t, alphaCmd0, commandManifest{
+		Index: 0, Cmd: "exec", Args: []string{"myapp", "init"}, PodStatus: "ok",
+	})
+
+	// alpha cmd-1 hits block 0 (count 3).
+	alphaCmd1 := filepath.Join(covRoot, "alpha", "cmd-1")
+	writeBlockProfile(t, alphaCmd1, pkgPath, srcFile, units, []uint32{3, 0, 0, 0})
+	writeTestManifest(t, alphaCmd1, commandManifest{
+		Index: 1, Cmd: "exec", Args: []string{"myapp", "run"}, PodStatus: "ok",
+	})
+
+	// beta cmd-0 hits block 2 (count 4).
+	betaCmd0 := filepath.Join(covRoot, "beta", "cmd-0")
+	writeBlockProfile(t, betaCmd0, pkgPath, srcFile, units, []uint32{0, 0, 4, 0})
+	writeTestManifest(t, betaCmd0, commandManifest{
+		Index: 0, Cmd: "exec", Args: []string{"myapp", "check"}, PodStatus: "ok",
+	})
+
+	scripts, graph, err := loadScriptsWithAttribution(filepath.Join(scriptsDir, "*.txtar"), nil, covRoot)
+	if err != nil {
+		t.Fatalf("loadScriptsWithAttribution: %v", err)
+	}
+
+	ts := setupServer(t, &ServerState{
+		Tree:        newTestTree(),
+		Scripts:     scripts,
+		Attribution: graph,
+	})
+	defer ts.Close()
+
+	// Shared line (line 3): hit by alpha#cmd-1 (count 3) and alpha#cmd-0 (count 2).
+	var shared attributorsResponse
+	q := ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=3"
+	resp := getJSON(t, q, &shared)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("shared line status = %d, want 200", resp.StatusCode)
+	}
+	if shared.SoleOwner {
+		t.Errorf("shared line sole_owner = true, want false")
+	}
+	if len(shared.Attributors) != 2 {
+		t.Fatalf("shared line attributors = %+v, want 2", shared.Attributors)
+	}
+	if shared.Attributors[0].Kind != attribution.AttributorScriptCommand ||
+		shared.Attributors[0].ID != "alpha#cmd-1" ||
+		shared.Attributors[0].Parent != "alpha" ||
+		shared.Attributors[0].Count != 3 {
+		t.Errorf("shared[0] = %+v, want alpha#cmd-1 count 3", shared.Attributors[0])
+	}
+	if shared.Attributors[1].Kind != attribution.AttributorScriptCommand ||
+		shared.Attributors[1].ID != "alpha#cmd-0" ||
+		shared.Attributors[1].Parent != "alpha" ||
+		shared.Attributors[1].Count != 2 {
+		t.Errorf("shared[1] = %+v, want alpha#cmd-0 count 2", shared.Attributors[1])
+	}
+
+	// Sole-owner line (line 12): hit only by alpha#cmd-0 (count 1).
+	var soleAlpha attributorsResponse
+	q = ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=12"
+	getJSON(t, q, &soleAlpha)
+	if !soleAlpha.SoleOwner {
+		t.Errorf("line 12 sole_owner = false, want true")
+	}
+	if len(soleAlpha.Attributors) != 1 ||
+		soleAlpha.Attributors[0].Kind != attribution.AttributorScriptCommand ||
+		soleAlpha.Attributors[0].ID != "alpha#cmd-0" ||
+		soleAlpha.Attributors[0].Parent != "alpha" ||
+		soleAlpha.Attributors[0].Count != 1 {
+		t.Errorf("line 12 attributors = %+v, want single alpha#cmd-0 count 1", soleAlpha.Attributors)
+	}
+
+	// Sole-owner line (line 22): hit only by beta#cmd-0 (count 4).
+	var soleBeta attributorsResponse
+	q = ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=22"
+	getJSON(t, q, &soleBeta)
+	if !soleBeta.SoleOwner {
+		t.Errorf("line 22 sole_owner = false, want true")
+	}
+	if len(soleBeta.Attributors) != 1 ||
+		soleBeta.Attributors[0].ID != "beta#cmd-0" ||
+		soleBeta.Attributors[0].Parent != "beta" ||
+		soleBeta.Attributors[0].Count != 4 {
+		t.Errorf("line 22 attributors = %+v, want single beta#cmd-0 count 4", soleBeta.Attributors)
+	}
+
+	// Uncovered block (line 32): no attributors, sole_owner = false.
+	var uncov attributorsResponse
+	q = ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=32"
+	getJSON(t, q, &uncov)
+	if uncov.SoleOwner {
+		t.Errorf("uncovered line sole_owner = true, want false")
+	}
+	if len(uncov.Attributors) != 0 {
+		t.Errorf("uncovered line attributors = %+v, want empty", uncov.Attributors)
+	}
+
+	// Parameter validation: missing file or invalid line -> 400.
+	for _, bad := range []string{
+		ts.URL + "/api/attributors?line=3",
+		ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile),
+		ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=0",
+		ts.URL + "/api/attributors?file=" + url.QueryEscape(srcFile) + "&line=abc",
+	} {
+		r, err := http.Get(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Errorf("GET %s: status = %d, want 400", bad, r.StatusCode)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/tmc/covutil/covtree"
+	"github.com/tmc/covutil/covtree/attribution"
 )
 
 // ScriptInfo holds metadata and coverage linkage for a scripttest file.
@@ -96,15 +97,24 @@ func parseScriptLines(data []byte) []ScriptLine {
 // to determine which packages the script exercises.
 // If coverageRoot is empty, tree is used for metadata-based correlation.
 func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string) (map[string]*ScriptInfo, error) {
+	scripts, _, err := loadScriptsWithAttribution(pattern, tree, coverageRoot)
+	return scripts, err
+}
+
+// loadScriptsWithAttribution loads scripttest files like loadScripts and also
+// populates an attribution.Graph with script-command edges for every covered
+// block in each per-command cmd-N/ coverage directory.
+func loadScriptsWithAttribution(pattern string, tree *covtree.CoverageTree, coverageRoot string) (map[string]*ScriptInfo, *attribution.Graph, error) {
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scripts := make(map[string]*ScriptInfo, len(matches))
+	graph := attribution.NewGraph()
 	for _, path := range matches {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		info := &ScriptInfo{
@@ -132,11 +142,11 @@ func loadScripts(pattern string, tree *covtree.CoverageTree, coverageRoot string
 		}
 
 		// Attach per-command coverage if cmd-N/ subdirectories exist.
-		loadPerCommandCoverage(info)
+		loadPerCommandCoverageWithGraph(info, graph)
 
 		scripts[name] = info
 	}
-	return scripts, nil
+	return scripts, graph, nil
 }
 
 // commandManifest mirrors the JSON written to cmd-N/manifest.json by scripttest.
@@ -157,6 +167,10 @@ type commandManifest struct {
 // Legacy cmd-N/ directories without manifest.json fall back to positional
 // matching against "exec " lines.
 func loadPerCommandCoverage(info *ScriptInfo) {
+	loadPerCommandCoverageWithGraph(info, nil)
+}
+
+func loadPerCommandCoverageWithGraph(info *ScriptInfo, graph *attribution.Graph) {
 	if info.CoverDir == "" {
 		return
 	}
@@ -219,8 +233,9 @@ func loadPerCommandCoverage(info *ScriptInfo) {
 			if m.PodStatus == "absent" || m.PodStatus == "load_error" {
 				continue
 			}
-			if cov := loadDirCoverage(d.path); len(cov) > 0 {
+			if cmdTree, cov := loadDirCoverageTree(d.path); len(cov) > 0 {
 				info.Lines[lineIdx].Coverage = cov
+				addCommandAttribution(graph, cmdTree, info.Name, d.index, strings.Join(want, " "))
 			}
 			continue
 		}
@@ -230,8 +245,9 @@ func loadPerCommandCoverage(info *ScriptInfo) {
 			continue
 		}
 		lineIdx := execLineIndices[d.index]
-		if cov := loadDirCoverage(d.path); len(cov) > 0 {
+		if cmdTree, cov := loadDirCoverageTree(d.path); len(cov) > 0 {
 			info.Lines[lineIdx].Coverage = cov
+			addCommandAttribution(graph, cmdTree, info.Name, d.index, strings.TrimSpace(info.Lines[lineIdx].Text))
 		}
 	}
 }
@@ -336,10 +352,10 @@ done:
 	return tokens
 }
 
-func loadDirCoverage(dir string) []PackageCoverage {
+func loadDirCoverageTree(dir string) (*covtree.CoverageTree, []PackageCoverage) {
 	tree := covtree.NewCoverageTree()
 	if err := tree.LoadFromNestedRepository(dir); err != nil {
-		return nil
+		return nil, nil
 	}
 
 	var coverage []PackageCoverage
@@ -354,7 +370,46 @@ func loadDirCoverage(dir string) []PackageCoverage {
 	sort.Slice(coverage, func(i, j int) bool {
 		return coverage[i].ImportPath < coverage[j].ImportPath
 	})
-	return coverage
+	return tree, coverage
+}
+
+func addCommandAttribution(graph *attribution.Graph, tree *covtree.CoverageTree, scriptName string, cmdIndex int, display string) {
+	if graph == nil || tree == nil {
+		return
+	}
+	id := fmt.Sprintf("%s#cmd-%d", scriptName, cmdIndex)
+	if display == "" {
+		display = id
+	}
+	attr := attribution.Attributor{
+		Kind:    attribution.AttributorScriptCommand,
+		ID:      id,
+		Display: display,
+		Parent:  scriptName,
+	}
+	snapID := fmt.Sprintf("%s/cmd-%d", scriptName, cmdIndex)
+	for _, pkg := range tree.Packages {
+		for _, fn := range pkg.Functions {
+			for _, u := range fn.Units {
+				if u.Count == 0 {
+					continue
+				}
+				graph.AddEdge(attribution.Edge{
+					Block: attribution.BlockKey{
+						ImportPath: pkg.ImportPath,
+						File:       fn.File,
+						StartLine:  u.StartLine,
+						StartCol:   u.StartCol,
+						EndLine:    u.EndLine,
+						EndCol:     u.EndCol,
+					},
+					Attributor: attr,
+					SnapshotID: snapID,
+					Count:      u.Count,
+				})
+			}
+		}
+	}
 }
 
 // correlatePackages returns package import paths from the coverage tree

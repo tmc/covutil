@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"github.com/tmc/covutil/covtree"
+	"github.com/tmc/covutil/covtree/attribution"
 )
 
 var (
@@ -129,6 +130,7 @@ func main() {
 
 	// Load scripts if specified
 	var scriptMap map[string]*ScriptInfo
+	var attrGraph *attribution.Graph
 	if *scriptsGlob != "" {
 		covDir := *scriptCovDir
 		if covDir == "" {
@@ -140,7 +142,7 @@ func main() {
 			}
 		}
 		var err error
-		scriptMap, err = loadScripts(*scriptsGlob, tree, covDir)
+		scriptMap, attrGraph, err = loadScriptsWithAttribution(*scriptsGlob, tree, covDir)
 		if err != nil {
 			log.Fatalf("failed to load scripts: %v", err)
 		}
@@ -161,10 +163,11 @@ func main() {
 		ModulePath: modPath,
 	}
 	server.state.Store(&ServerState{
-		Tree:     tree,
-		Baseline: baselineTree,
-		Scripts:  scriptMap,
-		Diff:     diff,
+		Tree:        tree,
+		Baseline:    baselineTree,
+		Scripts:     scriptMap,
+		Diff:        diff,
+		Attribution: attrGraph,
 	})
 
 	// Set up file watching if requested
@@ -243,10 +246,11 @@ Examples:
 // ServerState holds all immutable state for a single snapshot of coverage data.
 // It is replaced atomically when coverage data is reloaded.
 type ServerState struct {
-	Tree     *covtree.CoverageTree
-	Baseline *covtree.CoverageTree // nil when no -baseline flag
-	Scripts  map[string]*ScriptInfo // nil when no -scripts flag
-	Diff     *covtree.CoverageDiff
+	Tree        *covtree.CoverageTree
+	Baseline    *covtree.CoverageTree // nil when no -baseline flag
+	Scripts     map[string]*ScriptInfo // nil when no -scripts flag
+	Diff        *covtree.CoverageDiff
+	Attribution *attribution.Graph // nil when no attribution data loaded
 }
 
 // WebServer handles HTTP requests for coverage data visualization
@@ -269,6 +273,7 @@ func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/package/", s.handleAPIPackage)
 	mux.HandleFunc("/api/diff", s.handleAPIDiff)
 	mux.HandleFunc("/api/scripts", s.handleAPIScripts)
+	mux.HandleFunc("/api/attributors", s.handleAPIAttributors)
 	mux.HandleFunc("/api/source", s.handleAPISource)
 	mux.HandleFunc("/api/diff/source", s.handleAPIDiffSource)
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
@@ -422,6 +427,95 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	json.NewEncoder(w).Encode(list)
+}
+
+type attributorEntry struct {
+	Kind    attribution.AttributorKind `json:"kind"`
+	ID      string                     `json:"id"`
+	Display string                     `json:"display,omitempty"`
+	Parent  string                     `json:"parent,omitempty"`
+	Count   uint32                     `json:"count"`
+}
+
+type attributorsResponse struct {
+	File        string            `json:"file"`
+	Line        int               `json:"line"`
+	Attributors []attributorEntry `json:"attributors"`
+	SoleOwner   bool              `json:"sole_owner"`
+}
+
+func (s *WebServer) handleAPIAttributors(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	file := r.URL.Query().Get("file")
+	if file == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		return
+	}
+
+	line, err := strconv.Atoi(r.URL.Query().Get("line"))
+	if err != nil || line <= 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "line parameter must be a positive integer"})
+		return
+	}
+
+	entries := collectLineAttributors(s.State().Attribution, file, uint32(line))
+	json.NewEncoder(w).Encode(attributorsResponse{
+		File:        file,
+		Line:        line,
+		Attributors: entries,
+		SoleOwner:   len(entries) == 1,
+	})
+}
+
+func collectLineAttributors(g *attribution.Graph, file string, line uint32) []attributorEntry {
+	if g == nil {
+		return []attributorEntry{}
+	}
+	type attrKey struct {
+		kind attribution.AttributorKind
+		id   string
+	}
+	byAttr := make(map[attrKey]attributorEntry)
+	for _, bk := range g.Blocks() {
+		if bk.File != file || line < bk.StartLine || line > bk.EndLine {
+			continue
+		}
+		for _, e := range g.EdgesByBlock(bk) {
+			if e.Count == 0 {
+				continue
+			}
+			k := attrKey{kind: e.Attributor.Kind, id: e.Attributor.ID}
+			if prev, ok := byAttr[k]; !ok || e.Count > prev.Count {
+				byAttr[k] = attributorEntry{
+					Kind:    e.Attributor.Kind,
+					ID:      e.Attributor.ID,
+					Display: e.Attributor.Display,
+					Parent:  e.Attributor.Parent,
+					Count:   e.Count,
+				}
+			}
+		}
+	}
+	entries := make([]attributorEntry, 0, len(byAttr))
+	for _, entry := range byAttr {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Count != entries[j].Count {
+			return entries[i].Count > entries[j].Count
+		}
+		if entries[i].Kind != entries[j].Kind {
+			return entries[i].Kind < entries[j].Kind
+		}
+		if entries[i].Parent != entries[j].Parent {
+			return entries[i].Parent < entries[j].Parent
+		}
+		return entries[i].ID < entries[j].ID
+	})
+	return entries
 }
 
 func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
