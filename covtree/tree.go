@@ -684,12 +684,13 @@ type Filter struct {
 	FunctionPattern string
 	MinCoverage     float64
 	MaxCoverage     float64
+	HasMaxCoverage  bool // when true, MaxCoverage == 0 filters to 0%-covered packages
 	// Metadata filters - all specified metadata must match
 	Metadata map[string]string
 }
 
 func (ct *CoverageTree) FilterPackages(filter Filter) []*PackageNode {
-	var result []*PackageNode
+	result := []*PackageNode{}
 	for _, pkg := range ct.Packages {
 		if ct.matchesFilter(pkg, filter) {
 			result = append(result, pkg)
@@ -737,7 +738,7 @@ func (ct *CoverageTree) matchesFilter(pkg *PackageNode, filter Filter) bool {
 		return false
 	}
 
-	if filter.MaxCoverage > 0 && pkg.CoverageRate > filter.MaxCoverage {
+	if (filter.MaxCoverage > 0 || filter.HasMaxCoverage) && pkg.CoverageRate > filter.MaxCoverage {
 		return false
 	}
 
