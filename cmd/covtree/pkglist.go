@@ -66,21 +66,34 @@ func runPkglist(ctx context.Context, args []string) error {
 
 	// Prepare output
 	var output *os.File
+	var closeOutput bool
 	if *pkglistOutput != "" {
 		f, err := os.Create(*pkglistOutput)
 		if err != nil {
-			return fmt.Errorf("failed to create output file: %v", err)
+			return fmt.Errorf("failed to create output file: %w", err)
 		}
-		defer f.Close()
 		output = f
+		closeOutput = true
 	} else {
 		output = os.Stdout
 	}
 
 	// Print package names
+	var writeErr error
 	for _, pkgName := range packageNames {
-		fmt.Fprintln(output, pkgName)
+		if _, err := fmt.Fprintln(output, pkgName); err != nil {
+			writeErr = err
+			break
+		}
 	}
 
-	return nil
+	if closeOutput {
+		closeErr := output.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
+	}
+
+	return writeErr
 }

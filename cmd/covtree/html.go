@@ -5,10 +5,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"os"
 
 	"github.com/tmc/covutil/covtree"
@@ -61,37 +62,32 @@ func runHTML(ctx context.Context, args []string) error {
 		return fmt.Errorf("failed to load coverage data from %s: %v", *htmlInputDir, err)
 	}
 
-	// Create output file
-	f, err := os.Create(*htmlOutput)
-	if err != nil {
-		return fmt.Errorf("failed to create output file %s: %v", *htmlOutput, err)
-	}
-	defer f.Close()
-
-	// Prepare template data
-	data := struct {
-		Summary  covtree.CoverageSummary
-		Packages interface{}
-	}{
-		Summary:  tree.Summary(),
-		Packages: tree.FilterPackages(covtree.Filter{}), // Get all packages
+	var buf bytes.Buffer
+	if err := renderHTMLReport(&buf, tree); err != nil {
+		return fmt.Errorf("failed to generate HTML report: %w", err)
 	}
 
-	// Generate HTML report
-	tmpl := template.Must(template.New("coverage").Funcs(template.FuncMap{
-		"mult": func(a, b float64) float64 { return a * b },
-		"json": func(v interface{}) string {
-			b, _ := json.Marshal(v)
-			return string(b)
-		},
-	}).Parse(htmlTemplate))
-
-	if err := tmpl.Execute(f, data); err != nil {
-		return fmt.Errorf("failed to generate HTML report: %v", err)
+	if err := os.WriteFile(*htmlOutput, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("failed to write output file %s: %w", *htmlOutput, err)
 	}
 
 	fmt.Printf("Coverage report written to %s\n", *htmlOutput)
 	return nil
+}
+
+var htmlReportTmpl = template.Must(template.New("coverage").Funcs(template.FuncMap{
+	"mult": func(a, b float64) float64 { return a * b },
+}).Parse(htmlTemplate))
+
+func renderHTMLReport(w io.Writer, tree *covtree.CoverageTree) error {
+	data := struct {
+		Summary  covtree.CoverageSummary
+		Packages []*covtree.PackageNode
+	}{
+		Summary:  tree.Summary(),
+		Packages: tree.FilterPackages(covtree.Filter{}),
+	}
+	return htmlReportTmpl.Execute(w, data)
 }
 
 const htmlTemplate = `<!DOCTYPE html>
@@ -158,7 +154,7 @@ const htmlTemplate = `<!DOCTYPE html>
 			color: #24292e;
 		}
 		.coverage-rate {
-			color: {{if lt .CoverageRate 0.5}}#d73a49{{else if lt .CoverageRate 0.8}}#fb8500{{else}}#28a745{{end}};
+			color: {{if lt .Summary.CoverageRate 0.5}}#d73a49{{else if lt .Summary.CoverageRate 0.8}}#fb8500{{else}}#28a745{{end}};
 		}
 		.controls {
 			padding: 30px;
@@ -302,14 +298,23 @@ const htmlTemplate = `<!DOCTYPE html>
 
 	<script>
 		// Package data embedded from server
-		const packagesData = {{json .Packages}};
+		const packagesData = {{.Packages}};
 
-		function mult(a, b) { return a * b; }
+		function escapeHTML(s) {
+			return String(s)
+				.replace(/&/g, '&amp;')
+				.replace(/</g, '&lt;')
+				.replace(/>/g, '&gt;')
+				.replace(/"/g, '&quot;')
+				.replace(/'/g, '&#39;');
+		}
 
 		function applyFilter() {
 			const filter = document.getElementById('filter').value.toLowerCase();
-			const minCov = parseFloat(document.getElementById('minCov').value) / 100 || 0;
-			const maxCov = parseFloat(document.getElementById('maxCov').value) / 100 || 1;
+			const minVal = parseFloat(document.getElementById('minCov').value);
+			const maxVal = parseFloat(document.getElementById('maxCov').value);
+			const minCov = isNaN(minVal) ? 0 : minVal / 100;
+			const maxCov = isNaN(maxVal) ? 1 : maxVal / 100;
 			
 			renderPackages(packagesData.filter(pkg => {
 				const matchesPattern = !filter || pkg.ImportPath.toLowerCase().includes(filter);
@@ -327,26 +332,25 @@ const htmlTemplate = `<!DOCTYPE html>
 
 		function renderPackages(packages) {
 			const container = document.getElementById('packages-list');
-			if (packages.length === 0) {
+			if (!Array.isArray(packages) || packages.length === 0) {
 				container.innerHTML = '<div class="loading">No packages match the filter criteria.</div>';
 				return;
 			}
 			
 			let html = '';
-			packages.forEach(pkg => {
+			packages.forEach((pkg, idx) => {
 				const coverageClass = pkg.CoverageRate > 0.8 ? 'coverage-high' : 
 									pkg.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
-				const packageId = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
 				
 				html += ` + "`" + `
 					<div class="package">
-						<div class="package-header" onclick="togglePackage('${packageId}')">
-							<span class="package-name">${pkg.ImportPath}</span>
+						<div class="package-header" onclick="togglePackage(${idx})">
+							<span class="package-name">${escapeHTML(pkg.ImportPath)}</span>
 							<span class="package-coverage ${coverageClass}">
 								${(pkg.CoverageRate * 100).toFixed(1)}% (${pkg.CoveredLines}/${pkg.TotalLines})
 							</span>
 						</div>
-						<div class="package-content" id="content-${packageId}">
+						<div class="package-content" id="content-${idx}">
 				` + "`" + `;
 				
 				if (pkg.Functions && pkg.Functions.length > 0) {
@@ -355,7 +359,7 @@ const htmlTemplate = `<!DOCTYPE html>
 											   fn.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
 						html += ` + "`" + `
 							<div class="function">
-								<span class="function-name">${fn.Name}</span>
+								<span class="function-name">${escapeHTML(fn.Name)}</span>
 								<span class="${fnCoverageClass}">${(fn.CoverageRate * 100).toFixed(1)}%</span>
 							</div>
 						` + "`" + `;
@@ -370,9 +374,11 @@ const htmlTemplate = `<!DOCTYPE html>
 			container.innerHTML = html;
 		}
 
-		function togglePackage(packageId) {
-			const content = document.getElementById('content-' + packageId);
-			content.style.display = content.style.display === 'none' ? 'block' : 'none';
+		function togglePackage(idx) {
+			const content = document.getElementById('content-' + idx);
+			if (!content) return;
+			const isHidden = getComputedStyle(content).display === 'none';
+			content.style.display = isHidden ? 'block' : 'none';
 		}
 
 		// Load packages on page load

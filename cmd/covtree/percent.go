@@ -7,8 +7,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
+	"text/tabwriter"
 
 	"github.com/tmc/covutil/covtree"
 )
@@ -75,7 +77,24 @@ func runPercent(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Collect and sort packages
+	// Prepare output
+	if *percentOutput != "" {
+		f, err := os.Create(*percentOutput)
+		if err != nil {
+			return fmt.Errorf("failed to create output file: %w", err)
+		}
+		writeErr := writePercentReport(f, tree)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
+	}
+
+	return writePercentReport(os.Stdout, tree)
+}
+
+func writePercentReport(w io.Writer, tree *covtree.CoverageTree) error {
 	packages := make([]*covtree.PackageNode, 0, len(tree.Packages))
 	for _, pkg := range tree.Packages {
 		packages = append(packages, pkg)
@@ -84,24 +103,14 @@ func runPercent(ctx context.Context, args []string) error {
 		return packages[i].ImportPath < packages[j].ImportPath
 	})
 
-	// Prepare output
-	var output *os.File
-	if *percentOutput != "" {
-		f, err := os.Create(*percentOutput)
-		if err != nil {
-			return fmt.Errorf("failed to create output file: %v", err)
-		}
-		defer f.Close()
-		output = f
-	} else {
-		output = os.Stdout
-	}
-
-	// Print coverage percentages
+	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	for _, pkg := range packages {
-		fmt.Fprintf(output, "%s\tcoverage: %.1f%% of statements\n",
+		fmt.Fprintf(tw, "%s\tcoverage: %.1f%% of statements\n",
 			pkg.ImportPath, pkg.CoverageRate*100)
 	}
+	summary := tree.Summary()
+	fmt.Fprintf(tw, "total:\tcoverage: %.1f%% of statements\n",
+		summary.CoverageRate*100)
 
-	return nil
+	return tw.Flush()
 }

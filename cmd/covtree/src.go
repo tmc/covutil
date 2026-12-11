@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 )
 
 var cmdSrc = &Command{
@@ -62,12 +61,12 @@ func runSrc(ctx context.Context, args []string) error {
 		return fmt.Errorf("detect module: %w", err)
 	}
 
-	filePath := *srcFile
-	if !strings.Contains(filePath, modulePath) {
-		filePath = modulePath + "/" + strings.TrimPrefix(filePath, "/")
-	}
+	filePath := normalizeCoverageFilePath(*srcFile, modulePath)
 
 	lineCounts := collectLineCounts(tree, filePath)
+	if len(lineCounts) == 0 {
+		return fmt.Errorf("no coverage data for file: %s", filePath)
+	}
 
 	srcPath, err := resolveSourceFile(filePath, modulePath, *srcSrcDir)
 	if err != nil {
@@ -90,10 +89,24 @@ func runSrc(ctx context.Context, args []string) error {
 	return scanner.Err()
 }
 
-// renderSrcLine renders a single source line with ANSI coverage coloring.
+// renderSrcLine renders a single source line with ANSI coverage coloring,
+// or with +/-/space gutter markers when color is disabled.
 func renderSrcLine(lineNum uint32, text string, lineCounts map[uint32]uint32) {
 	count, hasCoverage := lineCounts[lineNum]
 	lineNumStr := fmt.Sprintf("%4d", lineNum)
+
+	if noColor {
+		marker := " "
+		if hasCoverage {
+			if count == 0 {
+				marker = "-"
+			} else {
+				marker = "+"
+			}
+		}
+		fmt.Printf("%s %s %s\n", lineNumStr, marker, text)
+		return
+	}
 
 	if !hasCoverage {
 		// No coverage data for this line (non-executable).

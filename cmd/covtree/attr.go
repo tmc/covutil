@@ -8,11 +8,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/covutil/covtree"
@@ -108,8 +111,153 @@ func attrParseScriptLines(data []byte) []attrScriptLine {
 	return lines
 }
 
+// attrCommandManifest mirrors the JSON written to cmd-N/manifest.json by scripttest.
+type attrCommandManifest struct {
+	Index     int      `json:"index"`
+	Cmd       string   `json:"cmd"`
+	Args      []string `json:"args"`
+	ExitCode  int      `json:"exit_code"`
+	PodStatus string   `json:"pod_status"`
+	PodError  string   `json:"pod_error,omitempty"`
+}
+
+func parseCmdDirIndex(name string) (int, bool) {
+	s, ok := strings.CutPrefix(name, "cmd-")
+	if !ok || s == "" {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(s)
+	if err != nil || idx < 0 {
+		return 0, false
+	}
+	return idx, true
+}
+
+func readAttrCommandManifest(dir string) (attrCommandManifest, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return attrCommandManifest{}, false
+	}
+	var m attrCommandManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return attrCommandManifest{}, false
+	}
+	return m, true
+}
+
+func attrManifestTokens(m attrCommandManifest) []string {
+	if len(m.Args) > 0 {
+		tokens := make([]string, 0, 1+len(m.Args))
+		tokens = append(tokens, m.Cmd)
+		tokens = append(tokens, m.Args...)
+		return tokens
+	}
+	if m.Cmd != "" {
+		return attrParseScriptCommand(m.Cmd)
+	}
+	return nil
+}
+
+func attrFindMatchingLine(lineTokens [][]string, matched []bool, start int, want []string) int {
+	for i := start; i < len(lineTokens); i++ {
+		if !matched[i] && slices.Equal(lineTokens[i], want) {
+			return i
+		}
+	}
+	for i := 0; i < start && i < len(lineTokens); i++ {
+		if !matched[i] && slices.Equal(lineTokens[i], want) {
+			return i
+		}
+	}
+	return -1
+}
+
+// attrParseScriptCommand tokenizes a scripttest line, stripping leading [cond]
+// guards, leading "!" negation, trailing "&" background markers, and trailing
+// comments. Single-quoted strings follow rsc.io/script conventions ('' escapes ').
+func attrParseScriptCommand(line string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	inQuote := false
+
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inQuote {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					cur.WriteByte('\'')
+					i++
+				} else {
+					inQuote = false
+				}
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			if !inToken {
+				goto done
+			}
+			cur.WriteByte(c)
+		case ' ', '\t', '\r':
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'':
+			inQuote = true
+			inToken = true
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+
+done:
+	for len(tokens) > 0 && strings.HasPrefix(tokens[0], "[") && strings.HasSuffix(tokens[0], "]") {
+		tokens = tokens[1:]
+	}
+	if len(tokens) > 0 && tokens[0] == "!" {
+		tokens = tokens[1:]
+	}
+	if len(tokens) > 0 && tokens[len(tokens)-1] == "&" {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+func loadAttrDirCoverage(dir string) []attrPackageCoverage {
+	tree := covtree.NewCoverageTree()
+	if err := tree.LoadFromNestedRepository(dir); err != nil {
+		return nil
+	}
+
+	var coverage []attrPackageCoverage
+	for _, pkg := range tree.Packages {
+		coverage = append(coverage, attrPackageCoverage{
+			importPath:   pkg.ImportPath,
+			coverageRate: pkg.CoverageRate,
+			coveredLines: pkg.CoveredLines,
+			totalLines:   pkg.TotalLines,
+		})
+	}
+	sort.Slice(coverage, func(i, j int) bool {
+		return coverage[i].importPath < coverage[j].importPath
+	})
+	return coverage
+}
+
 // attrLoadPerCommandCoverage scans coverDir for cmd-N/ subdirectories
-// and attaches coverage data to the corresponding exec lines.
+// and attaches coverage data to the corresponding lines in the script.
+// When cmd-N/manifest.json is present, commands are matched by command text
+// and arguments; otherwise legacy positional matching against "exec " lines is used.
 func attrLoadPerCommandCoverage(lines []attrScriptLine, coverDir string) {
 	entries, err := os.ReadDir(coverDir)
 	if err != nil {
@@ -125,8 +273,7 @@ func attrLoadPerCommandCoverage(lines []attrScriptLine, coverDir string) {
 		if !e.IsDir() {
 			continue
 		}
-		var idx int
-		if _, err := fmt.Sscanf(e.Name(), "cmd-%d", &idx); err == nil {
+		if idx, ok := parseCmdDirIndex(e.Name()); ok {
 			dirs = append(dirs, cmdDir{idx, filepath.Join(coverDir, e.Name())})
 		}
 	}
@@ -136,38 +283,51 @@ func attrLoadPerCommandCoverage(lines []attrScriptLine, coverDir string) {
 		return
 	}
 
-	// Build index of exec lines.
+	lineTokens := make([][]string, len(lines))
 	var execLineIndices []int
 	for i, line := range lines {
+		if line.kind == "command" || line.kind == "condition" {
+			lineTokens[i] = attrParseScriptCommand(line.text)
+		}
 		if line.kind == "command" && strings.HasPrefix(strings.TrimSpace(line.text), "exec ") {
 			execLineIndices = append(execLineIndices, i)
 		}
 	}
 
-	for _, d := range dirs {
-		if d.index >= len(execLineIndices) {
-			break
-		}
-		lineIdx := execLineIndices[d.index]
+	matchedLines := make([]bool, len(lines))
+	nextSearchLine := 0
 
-		tree := covtree.NewCoverageTree()
-		if err := tree.LoadFromNestedRepository(d.path); err != nil {
+	for _, d := range dirs {
+		if m, ok := readAttrCommandManifest(d.path); ok {
+			want := attrManifestTokens(m)
+			if len(want) == 0 {
+				continue
+			}
+			lineIdx := attrFindMatchingLine(lineTokens, matchedLines, nextSearchLine, want)
+			if lineIdx < 0 {
+				continue
+			}
+			matchedLines[lineIdx] = true
+			if lineIdx >= nextSearchLine {
+				nextSearchLine = lineIdx + 1
+			}
+			if m.PodStatus == "absent" || m.PodStatus == "load_error" {
+				continue
+			}
+			if cov := loadAttrDirCoverage(d.path); len(cov) > 0 {
+				lines[lineIdx].coverage = cov
+			}
 			continue
 		}
 
-		var coverage []attrPackageCoverage
-		for _, pkg := range tree.Packages {
-			coverage = append(coverage, attrPackageCoverage{
-				importPath:   pkg.ImportPath,
-				coverageRate: pkg.CoverageRate,
-				coveredLines: pkg.CoveredLines,
-				totalLines:   pkg.TotalLines,
-			})
+		// Legacy fallback: cmd-N maps to the Nth "exec " line.
+		if d.index >= len(execLineIndices) {
+			continue
 		}
-		sort.Slice(coverage, func(i, j int) bool {
-			return coverage[i].importPath < coverage[j].importPath
-		})
-		lines[lineIdx].coverage = coverage
+		lineIdx := execLineIndices[d.index]
+		if cov := loadAttrDirCoverage(d.path); len(cov) > 0 {
+			lines[lineIdx].coverage = cov
+		}
 	}
 }
 

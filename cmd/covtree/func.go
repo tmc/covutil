@@ -7,9 +7,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/tmc/covutil/covtree"
 )
@@ -66,7 +68,44 @@ func runFunc(ctx context.Context, args []string) error {
 		return fmt.Errorf("failed to load coverage data from %s: %v", *funcInputDir, err)
 	}
 
-	// Collect all functions
+	// Prepare output
+	if *funcOutput != "" {
+		f, err := os.Create(*funcOutput)
+		if err != nil {
+			return fmt.Errorf("failed to create output file: %w", err)
+		}
+		writeErr := writeFuncReport(f, tree)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
+	}
+
+	return writeFuncReport(os.Stdout, tree)
+}
+
+func sortFuncInfos(functions []funcInfo) {
+	sort.Slice(functions, func(i, j int) bool {
+		a, b := functions[i].function, functions[j].function
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		var aLine, bLine uint32
+		if len(a.Units) > 0 {
+			aLine = a.Units[0].StartLine
+		}
+		if len(b.Units) > 0 {
+			bLine = b.Units[0].StartLine
+		}
+		if aLine != bLine {
+			return aLine < bLine
+		}
+		return a.Name < b.Name
+	})
+}
+
+func writeFuncReport(w io.Writer, tree *covtree.CoverageTree) error {
 	var functions []funcInfo
 	for _, pkg := range tree.Packages {
 		for _, fn := range pkg.Functions {
@@ -74,34 +113,9 @@ func runFunc(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Sort by file:line:function
-	sort.Slice(functions, func(i, j int) bool {
-		a, b := functions[i], functions[j]
-		if a.function.File != b.function.File {
-			return a.function.File < b.function.File
-		}
-		if len(a.function.Units) > 0 && len(b.function.Units) > 0 {
-			if a.function.Units[0].StartLine != b.function.Units[0].StartLine {
-				return a.function.Units[0].StartLine < b.function.Units[0].StartLine
-			}
-		}
-		return a.function.Name < b.function.Name
-	})
+	sortFuncInfos(functions)
 
-	// Prepare output
-	var output *os.File
-	if *funcOutput != "" {
-		f, err := os.Create(*funcOutput)
-		if err != nil {
-			return fmt.Errorf("failed to create output file: %v", err)
-		}
-		defer f.Close()
-		output = f
-	} else {
-		output = os.Stdout
-	}
-
-	// Print function coverage
+	tw := tabwriter.NewWriter(w, 1, 8, 2, ' ', 0)
 	for _, fi := range functions {
 		fn := fi.function
 		var line uint32
@@ -116,9 +130,12 @@ func runFunc(ctx context.Context, args []string) error {
 			funcName = strings.Replace(funcName, "$", ".", -1)
 		}
 
-		fmt.Fprintf(output, "%s:%d:\t\t%s\t\t%.1f%%\n",
+		fmt.Fprintf(tw, "%s:%d:\t%s\t%.1f%%\n",
 			fn.File, line, funcName, fn.CoverageRate*100)
 	}
 
-	return nil
+	summary := tree.Summary()
+	fmt.Fprintf(tw, "total:\t(statements)\t%.1f%%\n", summary.CoverageRate*100)
+
+	return tw.Flush()
 }

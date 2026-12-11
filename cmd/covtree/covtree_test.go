@@ -40,10 +40,13 @@ func TestCovtreeCommands(t *testing.T) {
 		args        []string
 		expectError bool
 	}{
+		{"help help", []string{"help", "help"}, false},
 		{"help percent", []string{"help", "percent"}, false},
 		{"help json", []string{"help", "json"}, false},
 		{"help func", []string{"help", "func"}, false},
 		{"help serve", []string{"help", "serve"}, false},
+		{"percent -h", []string{"percent", "-h"}, false},
+		{"percent unknown flag", []string{"percent", "-bogus"}, true},
 		{"percent no args", []string{"percent"}, true},
 		{"json no args", []string{"json"}, true},
 		{"debug nonexistent", []string{"debug", "-i=nonexistent"}, true},
@@ -53,13 +56,19 @@ func TestCovtreeCommands(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.Command("go", "run", ".")
 			cmd.Args = append(cmd.Args, tt.args...)
-			_, err := cmd.CombinedOutput()
+			out, err := cmd.CombinedOutput()
 
 			if tt.expectError && err == nil {
-				t.Errorf("Expected error but command succeeded")
+				t.Errorf("Expected error but command succeeded\nOutput: %s", out)
 			}
 			if !tt.expectError && err != nil {
-				t.Errorf("Expected success but got error: %v", err)
+				t.Errorf("Expected success but got error: %v\nOutput: %s", err, out)
+			}
+			if tt.name == "percent -h" && strings.Contains(string(out), "must specify input directory") {
+				t.Errorf("percent -h should not execute runPercent, got: %s", out)
+			}
+			if tt.name == "percent unknown flag" && strings.Contains(string(out), "must specify input directory") {
+				t.Errorf("percent -bogus should not execute runPercent, got: %s", out)
 			}
 		})
 	}

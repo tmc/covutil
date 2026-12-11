@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,30 +76,29 @@ func runJSON(ctx context.Context, args []string) error {
 	}
 
 	// Prepare output
-	var output *os.File
 	if *jsonOutput != "" {
 		f, err := os.Create(*jsonOutput)
 		if err != nil {
-			return fmt.Errorf("failed to create output file: %v", err)
+			return fmt.Errorf("failed to create output file: %w", err)
 		}
-		defer f.Close()
-		output = f
-	} else {
-		output = os.Stdout
+		writeErr := processDirectoryToJSON(*jsonInputDir, json.NewEncoder(f))
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
 	}
 
-	encoder := json.NewEncoder(output)
-
-	// Process directory once
-	return processDirectoryToJSON(*jsonInputDir, encoder)
+	return processDirectoryToJSON(*jsonInputDir, json.NewEncoder(os.Stdout))
 }
 
 func processDirectoryToJSON(dir string, encoder *json.Encoder) error {
 	tree := covtree.NewCoverageTree()
 	if err := tree.LoadFromNestedRepository(dir); err != nil {
 		// Try to get partial data even if some files fail
-		if _, ok := err.(*covtree.CoverageParseError); !ok {
-			return fmt.Errorf("failed to load coverage data from %s: %v", dir, err)
+		var parseErr *covtree.CoverageParseError
+		if !errors.As(err, &parseErr) {
+			return fmt.Errorf("failed to load coverage data from %s: %w", dir, err)
 		}
 	}
 
@@ -146,6 +146,10 @@ func processDirectoryToJSON(dir string, encoder *json.Encoder) error {
 
 			// Emit unit-level records
 			for _, unit := range fn.Units {
+				totalLines := 0
+				if unit.EndLine >= unit.StartLine {
+					totalLines = int(unit.EndLine - unit.StartLine + 1)
+				}
 				unitRecord := CoverageRecord{
 					Timestamp:    timestamp,
 					Source:       source,
@@ -154,7 +158,7 @@ func processDirectoryToJSON(dir string, encoder *json.Encoder) error {
 					File:         fn.File,
 					StartLine:    unit.StartLine,
 					EndLine:      unit.EndLine,
-					TotalLines:   int(unit.EndLine - unit.StartLine + 1),
+					TotalLines:   totalLines,
 					CoveredLines: 0,
 					CoverageRate: 0.0,
 					Type:         "unit",

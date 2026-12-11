@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -64,20 +65,42 @@ func runServe(ctx context.Context, args []string) error {
 		return fmt.Errorf("failed to load coverage data from %s: %v", *serveInputDir, err)
 	}
 
-	// Set up HTTP handlers
+	mux := newServeMux(tree)
+
+	ln, err := net.Listen("tcp", *serveHTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", *serveHTTPAddr, err)
+	}
+
+	log.Printf("serving coverage data at %s", formatListenURL(ln.Addr().String()))
+	log.Printf("loaded %d packages", len(tree.Packages))
+
+	server := &http.Server{
+		Handler: mux,
+	}
+
+	return server.Serve(ln)
+}
+
+func newServeMux(tree *covtree.CoverageTree) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 		serveIndex(w, r, tree)
 	})
 	mux.HandleFunc("/api/summary", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(tree.Summary())
+		writeServeJSON(w, tree.Summary())
 	})
 	mux.HandleFunc("/api/packages", func(w http.ResponseWriter, r *http.Request) {
 		filterObj := parseFilterFromQuery(r)
 		packages := tree.FilterPackages(filterObj)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(packages)
+		if packages == nil {
+			packages = []*covtree.PackageNode{}
+		}
+		writeServeJSON(w, packages)
 	})
 	mux.HandleFunc("/api/package/", func(w http.ResponseWriter, r *http.Request) {
 		packagePath := strings.TrimPrefix(r.URL.Path, "/api/package/")
@@ -86,19 +109,33 @@ func runServe(ctx context.Context, args []string) error {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(pkg)
+		writeServeJSON(w, pkg)
 	})
+	return mux
+}
 
-	log.Printf("covtree: serving coverage data at http://%s", *serveHTTPAddr)
-	log.Printf("covtree: loaded %d packages", len(tree.Packages))
-
-	server := &http.Server{
-		Addr:    *serveHTTPAddr,
-		Handler: mux,
+func writeServeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("json encode error: %v", err)
 	}
+}
 
-	return server.ListenAndServe()
+func formatListenURL(addr string) string {
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return addr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		if addr == "" {
+			return "http://localhost"
+		}
+		return "http://" + addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 func parseFilterFromQuery(r *http.Request) covtree.Filter {
@@ -117,19 +154,21 @@ func parseFilterFromQuery(r *http.Request) covtree.Filter {
 	if maxCov := r.URL.Query().Get("max_coverage"); maxCov != "" {
 		if f, err := strconv.ParseFloat(maxCov, 64); err == nil {
 			filterObj.MaxCoverage = f
+			filterObj.HasMaxCoverage = true
 		}
 	}
 
 	return filterObj
 }
 
+var serveIndexTmpl = template.Must(template.New("index").Funcs(template.FuncMap{
+	"mult": func(a, b float64) float64 { return a * b },
+}).Parse(indexTemplate))
+
 func serveIndex(w http.ResponseWriter, r *http.Request, tree *covtree.CoverageTree) {
-	tmpl := template.Must(template.New("index").Funcs(template.FuncMap{
-		"mult": func(a, b float64) float64 { return a * b },
-	}).Parse(indexTemplate))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, tree.Summary()); err != nil {
-		log.Printf("covtree: template error: %v", err)
+	if err := serveIndexTmpl.Execute(w, tree.Summary()); err != nil {
+		log.Printf("template error: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
 }
@@ -340,7 +379,14 @@ const indexTemplate = `<!DOCTYPE html>
 	</div>
 
 	<script>
-		function mult(a, b) { return a * b; }
+		function escapeHTML(s) {
+			return String(s)
+				.replace(/&/g, '&amp;')
+				.replace(/</g, '&lt;')
+				.replace(/>/g, '&gt;')
+				.replace(/"/g, '&quot;')
+				.replace(/'/g, '&#39;');
+		}
 
 		function loadPackages() {
 			const filter = document.getElementById('filter').value;
@@ -349,33 +395,32 @@ const indexTemplate = `<!DOCTYPE html>
 			
 			let url = '/api/packages?';
 			if (filter) url += 'pattern=' + encodeURIComponent(filter) + '&';
-			if (minCov) url += 'min_coverage=' + (parseFloat(minCov) / 100) + '&';
-			if (maxCov) url += 'max_coverage=' + (parseFloat(maxCov) / 100) + '&';
+			if (minCov !== '') url += 'min_coverage=' + encodeURIComponent(parseFloat(minCov) / 100) + '&';
+			if (maxCov !== '') url += 'max_coverage=' + encodeURIComponent(parseFloat(maxCov) / 100) + '&';
 			
 			fetch(url)
 				.then(response => response.json())
 				.then(data => {
 					const container = document.getElementById('packages-list');
-					if (data.length === 0) {
+					if (!Array.isArray(data) || data.length === 0) {
 						container.innerHTML = '<div class="loading">No packages match the filter criteria.</div>';
 						return;
 					}
 					
 					let html = '';
-					data.forEach(pkg => {
+					data.forEach((pkg, idx) => {
 						const coverageClass = pkg.CoverageRate > 0.8 ? 'coverage-high' : 
 											pkg.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
-						const packageId = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
 						
 						html += ` + "`" + `
 							<div class="package">
-								<div class="package-header" onclick="togglePackage('${packageId}')">
-									<span class="package-name">${pkg.ImportPath}</span>
+								<div class="package-header" onclick="togglePackage(${idx})">
+									<span class="package-name">${escapeHTML(pkg.ImportPath)}</span>
 									<span class="package-coverage ${coverageClass}">
 										${(pkg.CoverageRate * 100).toFixed(1)}% (${pkg.CoveredLines}/${pkg.TotalLines})
 									</span>
 								</div>
-								<div class="package-content" id="content-${packageId}">
+								<div class="package-content" id="content-${idx}">
 						` + "`" + `;
 						
 						if (pkg.Functions && pkg.Functions.length > 0) {
@@ -384,7 +429,7 @@ const indexTemplate = `<!DOCTYPE html>
 													   fn.CoverageRate > 0.5 ? 'coverage-medium' : 'coverage-low';
 								html += ` + "`" + `
 									<div class="function">
-										<span class="function-name">${fn.Name}</span>
+										<span class="function-name">${escapeHTML(fn.Name)}</span>
 										<span class="${fnCoverageClass}">${(fn.CoverageRate * 100).toFixed(1)}%</span>
 									</div>
 								` + "`" + `;
@@ -405,9 +450,11 @@ const indexTemplate = `<!DOCTYPE html>
 				});
 		}
 
-		function togglePackage(packageId) {
-			const content = document.getElementById('content-' + packageId);
-			content.style.display = content.style.display === 'none' ? 'block' : 'none';
+		function togglePackage(idx) {
+			const content = document.getElementById('content-' + idx);
+			if (!content) return;
+			const isHidden = getComputedStyle(content).display === 'none';
+			content.style.display = isHidden ? 'block' : 'none';
 		}
 
 		// Load packages on page load

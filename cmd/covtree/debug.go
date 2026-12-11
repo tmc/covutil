@@ -64,7 +64,11 @@ func runDebug(ctx context.Context, args []string) error {
 
 		for _, entry := range entries {
 			if !entry.IsDir() {
-				info, _ := entry.Info()
+				info, err := entry.Info()
+				if err != nil {
+					fmt.Printf("   - %s (error: %v)\n", entry.Name(), err)
+					continue
+				}
 				fmt.Printf("   - %s (%d bytes)\n", entry.Name(), info.Size())
 			}
 		}

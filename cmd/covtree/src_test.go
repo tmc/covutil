@@ -29,21 +29,21 @@ func TestRenderSrcLine(t *testing.T) {
 			lineNum:    1,
 			text:       "package main",
 			lineCounts: map[uint32]uint32{},
-			wantSubstr: "package main",
+			wantSubstr: "   1   package main",
 		},
 		{
 			name:       "uncovered line",
 			lineNum:    5,
 			text:       "func Foo() {",
 			lineCounts: map[uint32]uint32{5: 0},
-			wantSubstr: "func Foo() {",
+			wantSubstr: "   5 - func Foo() {",
 		},
 		{
 			name:       "covered line",
 			lineNum:    10,
 			text:       "return nil",
 			lineCounts: map[uint32]uint32{10: 3},
-			wantSubstr: "return nil",
+			wantSubstr: "  10 + return nil",
 		},
 	}
 

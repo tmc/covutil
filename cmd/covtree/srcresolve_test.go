@@ -30,6 +30,16 @@ func TestReadModulePath(t *testing.T) {
 			want:    "github.com/x/y",
 		},
 		{
+			name:    "module with inline comment",
+			content: "module github.com/x/y // main module\n",
+			want:    "github.com/x/y",
+		},
+		{
+			name:    "quoted module path",
+			content: "module \"github.com/x/y\" // quoted\n",
+			want:    "github.com/x/y",
+		},
+		{
 			name:    "no module directive",
 			content: "go 1.21\n",
 			wantErr: true,
@@ -141,6 +151,53 @@ func TestResolveSourceFileTraversalGuard(t *testing.T) {
 		_, err := resolveSourceFile(path, "github.com/test", srcDir)
 		if err == nil {
 			t.Errorf("resolveSourceFile(%q) should fail for path traversal", path)
+		}
+	}
+}
+
+func TestResolveSourceFileDoubleDotFilenameAndSymlink(t *testing.T) {
+	srcDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	// Filename containing ".." inside a segment should be allowed.
+	doubleDotFile := filepath.Join(srcDir, "a..b.go")
+	if err := os.WriteFile(doubleDotFile, []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSourceFile("github.com/test/a..b.go", "github.com/test", srcDir); err != nil {
+		t.Errorf("resolveSourceFile(a..b.go) unexpectedly failed: %v", err)
+	}
+
+	// Symlink pointing outside srcDir must be rejected.
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(srcDir, "escape.go")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	if _, err := resolveSourceFile("github.com/test/escape.go", "github.com/test", srcDir); err == nil {
+		t.Errorf("resolveSourceFile should reject symlink escaping srcDir")
+	}
+}
+
+func TestNormalizeCoverageFilePath(t *testing.T) {
+	mod := "github.com/tmc/covutil"
+	tests := []struct {
+		file string
+		want string
+	}{
+		{"./covtree/attribution/projection.go", "github.com/tmc/covutil/covtree/attribution/projection.go"},
+		{"covtree/attribution/projection.go", "github.com/tmc/covutil/covtree/attribution/projection.go"},
+		{"a/../covtree/attribution/projection.go", "github.com/tmc/covutil/covtree/attribution/projection.go"},
+		{"github.com/tmc/covutil/covtree/attribution/projection.go", "github.com/tmc/covutil/covtree/attribution/projection.go"},
+		{"other/github.com/tmc/covutil/foo.go", "github.com/tmc/covutil/other/github.com/tmc/covutil/foo.go"},
+		{"/etc/passwd", "/etc/passwd"},
+	}
+	for _, tt := range tests {
+		if got := normalizeCoverageFilePath(tt.file, mod); got != tt.want {
+			t.Errorf("normalizeCoverageFilePath(%q, %q) = %q, want %q", tt.file, mod, got, tt.want)
 		}
 	}
 }

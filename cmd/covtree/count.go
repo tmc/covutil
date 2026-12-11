@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/tmc/covutil/covtree"
 )
@@ -64,11 +63,7 @@ func runCount(ctx context.Context, args []string) error {
 
 	// Resolve the file argument to match coverage data file paths.
 	// Accept both full import path form and relative form.
-	filePath := *countFile
-	if !strings.Contains(filePath, modulePath) {
-		// Assume relative; prepend module path.
-		filePath = modulePath + "/" + strings.TrimPrefix(filePath, "/")
-	}
+	filePath := normalizeCoverageFilePath(*countFile, modulePath)
 
 	// Collect blocks for the target file.
 	lineCounts := collectLineCounts(tree, filePath)

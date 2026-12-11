@@ -14,6 +14,12 @@
 //	func		report coverage percentages by function
 //	pkglist		report list of packages with coverage data
 //	serve		start HTTP server for interactive coverage exploration
+//	json		convert coverage data to NDJSON format
+//	debug		debug coverage directory scanning
+//	html		generate HTML coverage report
+//	attr		show scripttest attribution in terminal
+//	count		report per-line hit counts
+//	src		show source with coverage coloring
 //	help		show help for a command
 //
 // Use "covtree help <command>" for more information about a command.
@@ -21,11 +27,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"strings"
+	"text/tabwriter"
 )
 
 func main() {
@@ -49,7 +57,12 @@ func main() {
 	for _, cmd := range commands {
 		if cmd.Name == args[0] {
 			cmd.Flag.Usage = func() { cmd.Usage() }
-			cmd.Flag.Parse(args[1:])
+			if err := cmd.Flag.Parse(args[1:]); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				os.Exit(2)
+			}
 			ctx := context.Background()
 			if err := cmd.Run(ctx, cmd.Flag.Args()); err != nil {
 				log.Fatal(err)
@@ -72,9 +85,11 @@ Usage:
 The commands are:
 
 `)
+	tw := tabwriter.NewWriter(os.Stderr, 0, 8, 2, ' ', 0)
 	for _, cmd := range commands {
-		fmt.Fprintf(os.Stderr, "\t%s\t\t%s\n", cmd.Name, cmd.Short)
+		fmt.Fprintf(tw, "\t%s\t%s\n", cmd.Name, cmd.Short)
 	}
+	tw.Flush()
 	fmt.Fprintf(os.Stderr, `
 Use "covtree help <command>" for more information about a command.
 `)
@@ -91,6 +106,10 @@ func help(args []string) {
 	}
 
 	arg := args[0]
+	if arg == "help" {
+		usage()
+		return
+	}
 	for _, cmd := range commands {
 		if cmd.Name == arg {
 			cmd.Usage()
