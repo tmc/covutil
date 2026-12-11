@@ -245,6 +245,24 @@ func TestQueryWhoHits(t *testing.T) {
 			t.Errorf("text output = %q, want %q", stdout.String(), want)
 		}
 	})
+
+	t.Run("json flag overrides text format", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"query", "--who-hits", "f.go:14", "--format=text", "--json", root}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("exit %d, stderr: %s", code, stderr.String())
+		}
+		var got whoHitsResult
+		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+			t.Fatalf("expected JSON output with --json, unmarshal failed: %v\n%s", err, stdout.String())
+		}
+		wantMatches := []whoHitsMatch{
+			{Attributor: "TestBeta", Count: 3, File: "example.org/one/f.go", StartLine: 14, EndLine: 16},
+		}
+		if got.SchemaVersion != 1 || !got.SoleOwner || !reflect.DeepEqual(got.Matches, wantMatches) {
+			t.Errorf("who-hits --format=text --json = %+v, want sole_owner=true matches=%+v", got, wantMatches)
+		}
+	})
 }
 
 func TestQueryUncoveredDiff(t *testing.T) {
@@ -334,6 +352,40 @@ func TestQueryUncoveredDiff(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got.Uncovered, wantUncovered) {
 			t.Errorf("uncovered:\n got: %+v\nwant: %+v", got.Uncovered, wantUncovered)
+		}
+	})
+
+	t.Run("json flag overrides text format", func(t *testing.T) {
+		var textOut, textErr bytes.Buffer
+		code := runQueryWithStdin(
+			[]string{"--uncovered-diff", "-", "--format=text", dirA},
+			strings.NewReader(diffContent),
+			&textOut,
+			&textErr,
+		)
+		if code != 0 {
+			t.Fatalf("text mode exit %d, stderr: %s", code, textErr.String())
+		}
+		if !strings.Contains(textOut.String(), "example.org/one/f.go:15 uncovered (hits=0)") {
+			t.Errorf("expected text output, got:\n%s", textOut.String())
+		}
+
+		var jsonOut, jsonErr bytes.Buffer
+		code = runQueryWithStdin(
+			[]string{"--uncovered-diff", "-", "--format=text", "--json", dirA},
+			strings.NewReader(diffContent),
+			&jsonOut,
+			&jsonErr,
+		)
+		if code != 0 {
+			t.Fatalf("json override exit %d, stderr: %s", code, jsonErr.String())
+		}
+		var got uncoveredDiffResult
+		if err := json.Unmarshal(jsonOut.Bytes(), &got); err != nil {
+			t.Fatalf("expected JSON output with --json, unmarshal failed: %v\n%s", err, jsonOut.String())
+		}
+		if got.SchemaVersion != 1 || got.TotalLines != 4 || got.CoveredCount != 1 || got.UncoveredCount != 3 {
+			t.Errorf("uncovered-diff --format=text --json = %+v, want total=4 covered=1 uncovered=3", got)
 		}
 	})
 }

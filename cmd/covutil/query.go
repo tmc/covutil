@@ -244,13 +244,17 @@ func runQueryWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer)
 	if *format == "do178b-observations" {
 		return runQueryObservations(dirs, spans, *whoHits != "", whoHitsSpec, *uncoveredDiff, stdin, stdout, stderr)
 	}
+	effectiveFormat := *format
+	if *asJSON {
+		effectiveFormat = "json"
+	}
 	if *whoHits != "" {
-		return runQueryWhoHits(dirs, *whoHits, whoHitsSpec, *format, stdout, stderr)
+		return runQueryWhoHits(dirs, *whoHits, whoHitsSpec, effectiveFormat, stdout, stderr)
 	}
 	if *uncoveredDiff != "" {
-		return runQueryUncoveredDiff(dirs, *uncoveredDiff, *format, stdin, stdout, stderr)
+		return runQueryUncoveredDiff(dirs, *uncoveredDiff, effectiveFormat, stdin, stdout, stderr)
 	}
-	return runQuerySpan(dirs, spans, *asJSON || *format == "json", stdout, stderr)
+	return runQuerySpan(dirs, spans, effectiveFormat == "json", stdout, stderr)
 }
 
 func runQuerySpan(dirs []string, spans []spanSpec, asJSON bool, stdout, stderr io.Writer) int {
