@@ -292,6 +292,9 @@ func TestWrapExecCmdManifestStatuses(t *testing.T) {
 			}
 
 			m := readManifest(t, filepath.Join(coverDir, "cmd-0"))
+			if m.SchemaVersion != CommandManifestSchemaVersion {
+				t.Errorf("manifest SchemaVersion = %d, want %d", m.SchemaVersion, CommandManifestSchemaVersion)
+			}
 			if m.Index != 0 || m.Cmd != "exec" || !reflect.DeepEqual(m.Args, []string{"echo", "hi"}) {
 				t.Errorf("manifest identity = %+v", m)
 			}
@@ -486,7 +489,55 @@ func TestWithCommandCoverageCustomCmd(t *testing.T) {
 	}
 
 	m := readManifest(t, wantCmdDir)
-	if m.Index != 0 || m.Cmd != "mycmd" || !reflect.DeepEqual(m.Args, []string{"sub", "--flag"}) || m.PodStatus != "ok" {
+	if m.SchemaVersion != 1 || m.Index != 0 || m.Cmd != "mycmd" || !reflect.DeepEqual(m.Args, []string{"sub", "--flag"}) || m.PodStatus != "ok" {
 		t.Errorf("manifest = %+v", m)
+	}
+}
+
+func TestCommandManifestSchemaVersion(t *testing.T) {
+	engine := script.NewEngine()
+	coverDir := t.TempDir()
+	var coverages []CommandCoverage
+	var mu sync.Mutex
+	loader := func(_ string) (*covutil.Pod, error) { return &covutil.Pod{}, nil }
+
+	wrapExecCmd(engine, nil, coverDir, &mu, &coverages, loader)
+
+	state, err := script.NewState(context.Background(), t.TempDir(), []string{
+		"PATH=/usr/bin:/bin",
+		"GOCOVERDIR=" + coverDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFn, err := engine.Cmds["exec"].Run(state, "echo", "schema")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if waitFn != nil {
+		if _, _, err := waitFn(state); err != nil {
+			t.Fatalf("waitFn: %v", err)
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join(coverDir, "cmd-0", "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal manifest.json: %v", err)
+	}
+	gotVersion, ok := doc["schema_version"]
+	if !ok {
+		t.Fatalf("manifest.json missing schema_version field:\n%s", raw)
+	}
+	if gotVersion != float64(1) {
+		t.Errorf("schema_version = %v, want 1", gotVersion)
+	}
+	if !strings.Contains(string(raw), `"schema_version": 1`) {
+		t.Errorf("raw manifest.json missing \"schema_version\": 1:\n%s", raw)
 	}
 }

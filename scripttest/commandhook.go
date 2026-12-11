@@ -15,15 +15,20 @@ import (
 	"rsc.io/script"
 )
 
+// CommandManifestSchemaVersion is the current schema_version written to
+// cmd-N/manifest.json.
+const CommandManifestSchemaVersion = 1
+
 // CommandManifest describes a single wrapped command execution recorded in
 // cmd-N/manifest.json.
 type CommandManifest struct {
-	Index     int      `json:"index"`
-	Cmd       string   `json:"cmd"`
-	Args      []string `json:"args"`
-	ExitCode  int      `json:"exit_code"`
-	PodStatus string   `json:"pod_status"`
-	PodError  string   `json:"pod_error,omitempty"`
+	SchemaVersion int      `json:"schema_version"`
+	Index         int      `json:"index"`
+	Cmd           string   `json:"cmd"`
+	Args          []string `json:"args"`
+	ExitCode      int      `json:"exit_code"`
+	PodStatus     string   `json:"pod_status"`
+	PodError      string   `json:"pod_error,omitempty"`
 }
 
 // wrapExecCmd wraps the "exec" command in a script.Engine to collect
@@ -111,12 +116,13 @@ func wrapCommands(engine *script.Engine, names []string, hook CommandHook, paren
 					podStatus, podError := classifyPodLoad(pod, loadErr)
 
 					manifest := CommandManifest{
-						Index:     idx,
-						Cmd:       cmdName,
-						Args:      argsCopy,
-						ExitCode:  exitCode,
-						PodStatus: podStatus,
-						PodError:  podError,
+						SchemaVersion: CommandManifestSchemaVersion,
+						Index:         idx,
+						Cmd:           cmdName,
+						Args:          argsCopy,
+						ExitCode:      exitCode,
+						PodStatus:     podStatus,
+						PodError:      podError,
 					}
 					if writeErr := writeCommandManifest(cmdCoverDir, manifest); writeErr != nil && runErr == nil {
 						runErr = fmt.Errorf("writing command manifest: %w", writeErr)
