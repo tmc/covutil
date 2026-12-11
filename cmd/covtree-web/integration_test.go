@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tmc/covutil"
@@ -759,5 +761,311 @@ func TestIntegrationAPIAttributors(t *testing.T) {
 		if r.StatusCode != http.StatusBadRequest {
 			t.Errorf("GET %s: status = %d, want 400", bad, r.StatusCode)
 		}
+	}
+}
+
+func TestIntegrationPackagesFilterEdgeCases(t *testing.T) {
+	tree := newTestTree()
+	tree.Packages["example.com/zero"] = &covtree.PackageNode{
+		ImportPath:   "example.com/zero",
+		Name:         "zero",
+		TotalLines:   20,
+		CoveredLines: 0,
+		CoverageRate: 0.0,
+	}
+	ts := setupServer(t, &ServerState{Tree: tree})
+	defer ts.Close()
+
+	// max_coverage=0 should return only the 0%-covered package.
+	var zeroPkgs []map[string]any
+	resp := getJSON(t, ts.URL+"/api/packages?max_coverage=0", &zeroPkgs)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("max_coverage=0 status = %d, want 200", resp.StatusCode)
+	}
+	if len(zeroPkgs) != 1 || zeroPkgs[0]["ImportPath"] != "example.com/zero" {
+		t.Errorf("max_coverage=0 returned %+v, want only example.com/zero", zeroPkgs)
+	}
+
+	// Non-matching pattern must return JSON [] (not null).
+	r, err := http.Get(ts.URL + "/api/packages?pattern=does-not-exist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if strings.TrimSpace(string(body)) != "[]" {
+		t.Errorf("0-match /api/packages body = %q, want []", strings.TrimSpace(string(body)))
+	}
+
+	// Invalid float query params must return HTTP 400.
+	for _, q := range []string{
+		"/api/packages?min_coverage=abc",
+		"/api/packages?max_coverage=xyz",
+		"/api/packages?min_coverage=NaN",
+		"/api/packages?max_coverage=Inf",
+	} {
+		r, err := http.Get(ts.URL + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Errorf("GET %s: status = %d, want 400", q, r.StatusCode)
+		}
+	}
+}
+
+func TestIntegrationAPISourceSecurityAndMatching(t *testing.T) {
+	outer := t.TempDir()
+	srcDir := filepath.Join(outer, "repo")
+	if err := os.MkdirAll(filepath.Join(srcDir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(srcDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write go.mod, source files, secret outside repo, .git/config, and symlink escape.
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.com/mod // inline comment\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "pkg", "foo.go"), []byte("package pkg\nfunc Foo() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "..foo.go"), []byte("package root\nfunc DotDot() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ".git", "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ".env"), []byte("SECRET=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(outer, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(srcDir, "pkg", "link.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	tree := covtree.NewCoverageTree()
+	tree.Packages["example.com/mod/pkg"] = &covtree.PackageNode{
+		ImportPath: "example.com/mod/pkg",
+		Name:       "pkg",
+		Functions: []*covtree.FunctionNode{
+			{
+				Name: "Foo",
+				File: "example.com/mod/pkg/foo.go",
+				Units: []covtree.CoverableUnitNode{
+					{StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 13, Count: 5, Covered: true},
+				},
+			},
+			{
+				Name: "DotDot",
+				File: "example.com/mod/..foo.go",
+				Units: []covtree.CoverableUnitNode{
+					{StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 16, Count: 1, Covered: true},
+				},
+			},
+			{
+				// Even if a symlinked filename somehow appeared in coverage, symlink escape must still be 403.
+				Name: "Link",
+				File: "example.com/mod/pkg/link.go",
+			},
+		},
+	}
+
+	baseline := covtree.NewCoverageTree()
+	baseline.Packages["example.com/mod/pkg"] = &covtree.PackageNode{
+		ImportPath: "example.com/mod/pkg",
+		Name:       "pkg",
+		Functions: []*covtree.FunctionNode{
+			{
+				Name: "Foo",
+				File: "example.com/mod/pkg/foo.go",
+				Units: []covtree.CoverableUnitNode{
+					{StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 13, Count: 1, Covered: true},
+				},
+			},
+		},
+	}
+
+	ws := &WebServer{
+		Title:      "Source Security Test",
+		SrcDir:     srcDir,
+		ModulePath: detectModulePath(srcDir),
+	}
+	ws.state.Store(&ServerState{
+		Tree:     tree,
+		Baseline: baseline,
+		Diff:     tree.Diff(baseline),
+	})
+	mux := http.NewServeMux()
+	ws.SetupRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// 1. Relative file query matches full module-prefixed coverage blocks via matchBlockFile.
+	for _, queryFile := range []string{"example.com/mod/pkg/foo.go", "pkg/foo.go", "./pkg/foo.go"} {
+		var res struct {
+			File   string `json:"file"`
+			Source string `json:"source"`
+			Blocks []struct {
+				Count uint32 `json:"count"`
+			} `json:"blocks"`
+		}
+		resp := getJSON(t, ts.URL+"/api/source?file="+url.QueryEscape(queryFile), &res)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("/api/source?file=%s status = %d, want 200", queryFile, resp.StatusCode)
+		}
+		if len(res.Blocks) != 1 || res.Blocks[0].Count != 5 {
+			t.Errorf("/api/source?file=%s blocks = %+v, want 1 block with count 5", queryFile, res.Blocks)
+		}
+	}
+
+	// 2. Leading ".." in filename ("..foo.go") must not be falsely rejected.
+	var dotdot struct {
+		Source string `json:"source"`
+		Blocks []any  `json:"blocks"`
+	}
+	resp := getJSON(t, ts.URL+"/api/source?file="+url.QueryEscape("example.com/mod/..foo.go"), &dotdot)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("..foo.go status = %d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(dotdot.Source, "DotDot") {
+		t.Errorf("..foo.go source = %q", dotdot.Source)
+	}
+
+	// 3. Path traversal, symlink escape, and non-coverage files must be rejected with 403.
+	forbidden := []string{
+		"../secret.txt",
+		"example.com/mod/../../etc/passwd",
+		"pkg/link.go",
+		"example.com/mod/pkg/link.go",
+		".git/config",
+		".env",
+		"go.mod",
+	}
+	for _, endpoint := range []string{"/api/source?file=", "/api/diff/source?file="} {
+		for _, f := range forbidden {
+			r, err := http.Get(ts.URL + endpoint + url.QueryEscape(f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			if r.StatusCode != http.StatusForbidden {
+				t.Errorf("GET %s%s: status = %d, want 403", endpoint, f, r.StatusCode)
+			}
+		}
+	}
+
+	// 4. /api/diff/source with relative path returns both baseline and current blocks (non-nil).
+	var diffRes struct {
+		BaselineBlocks []struct{ Count uint32 `json:"count"` } `json:"baseline_blocks"`
+		CurrentBlocks  []struct{ Count uint32 `json:"count"` } `json:"current_blocks"`
+	}
+	resp = getJSON(t, ts.URL+"/api/diff/source?file="+url.QueryEscape("./pkg/foo.go"), &diffRes)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/api/diff/source status = %d, want 200", resp.StatusCode)
+	}
+	if len(diffRes.BaselineBlocks) != 1 || diffRes.BaselineBlocks[0].Count != 1 {
+		t.Errorf("baseline_blocks = %+v, want 1 block count 1", diffRes.BaselineBlocks)
+	}
+	if len(diffRes.CurrentBlocks) != 1 || diffRes.CurrentBlocks[0].Count != 5 {
+		t.Errorf("current_blocks = %+v, want 1 block count 5", diffRes.CurrentBlocks)
+	}
+}
+
+func TestIntegrationJSONArraysNeverNull(t *testing.T) {
+	emptyTree := covtree.NewCoverageTree()
+	emptyBase := covtree.NewCoverageTree()
+	ts := setupServer(t, &ServerState{
+		Tree:     emptyTree,
+		Baseline: emptyBase,
+		Diff:     emptyTree.Diff(emptyBase),
+		Scripts:  map[string]*ScriptInfo{},
+	})
+	defer ts.Close()
+
+	checkNotNull := func(path, substr string) {
+		t.Helper()
+		r, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if !strings.Contains(string(body), substr) {
+			t.Errorf("GET %s body = %s, want to contain %q", path, strings.TrimSpace(string(body)), substr)
+		}
+	}
+
+	checkNotNull("/api/packages", "[]")
+	checkNotNull("/api/diff?detail=full", `"packages":[]`)
+	checkNotNull("/api/scripts", "[]")
+}
+
+func TestWatcherReloadPreservesAttribution(t *testing.T) {
+	covDir := t.TempDir()
+	writeSyntheticPkgProfile(t, covDir, "example.com/watched")
+
+	initialTree := covtree.NewCoverageTree()
+	if err := initialTree.LoadFromNestedRepository(covDir); err != nil {
+		t.Fatal(err)
+	}
+	baseline := covtree.NewCoverageTree()
+	graph := attribution.NewGraph()
+	graph.AddEdge(attribution.Edge{
+		Block: attribution.BlockKey{
+			ImportPath: "example.com/watched",
+			File:       "example.com/watched/run.go",
+			StartLine:  1,
+			StartCol:   1,
+			EndLine:    5,
+			EndCol:     2,
+		},
+		Attributor: attribution.Attributor{
+			Kind:   attribution.AttributorScriptCommand,
+			ID:     "demo#cmd-0",
+			Parent: "demo",
+		},
+		Count: 2,
+	})
+	scripts := newTestScripts()
+
+	server := &WebServer{Title: "Watcher Test"}
+	server.state.Store(&ServerState{
+		Tree:        initialTree,
+		Baseline:    baseline,
+		Scripts:     scripts,
+		Diff:        initialTree.Diff(baseline),
+		Attribution: graph,
+	})
+
+	ws, err := NewWatchedWebServer(server, covDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	ws.reloadCoverageData()
+
+	got := server.State()
+	if got.Attribution != graph {
+		t.Fatal("reloadCoverageData dropped Attribution graph")
+	}
+	if got.Baseline != baseline {
+		t.Error("reloadCoverageData dropped Baseline")
+	}
+	if got.Scripts == nil {
+		t.Error("reloadCoverageData dropped Scripts")
+	}
+	if got.Diff == nil {
+		t.Error("reloadCoverageData did not recompute Diff")
+	}
+	entries := collectLineAttributors(got.Attribution, "run.go", 3)
+	if len(entries) != 1 || entries[0].ID != "demo#cmd-0" {
+		t.Errorf("collectLineAttributors after reload = %+v, want demo#cmd-0", entries)
 	}
 }

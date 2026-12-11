@@ -19,8 +19,8 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 		#topbar {
 			background: black;
-			position: fixed;
-			top: 0; left: 0; right: 0;
+			position: sticky;
+			top: 0;
 			height: 42px;
 			border-bottom: 1px solid rgb(80, 80, 80);
 			z-index: 10;
@@ -61,7 +61,7 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 		#legend { margin-left: auto; display: flex; gap: 5px; align-items: center; }
 		#legend span { margin: 0 5px; }
-		#content { margin-top: 50px; padding: 10px; }
+		#content { padding: 10px; }
 
 		/* Coverage colors — matches go tool cover */
 		.cov0 { color: rgb(192, 0, 0); }
@@ -180,7 +180,8 @@ const indexTemplate = `<!DOCTYPE html>
 		.loading-msg { color: rgb(100, 100, 100); padding: 12px 0; font-size: 13px; }
 		.error-msg { color: rgb(192, 80, 80); padding: 12px 0; font-size: 13px; }
 		.filter-feedback { color: rgb(100, 100, 100); font-size: 12px; padding: 2px 0 6px; }
-		.filter-clear {
+		#filter { padding-right: 26px; }
+		.filter-bar button.filter-clear {
 			font-family: Menlo, monospace;
 			font-size: 14px;
 			background: transparent;
@@ -192,7 +193,7 @@ const indexTemplate = `<!DOCTYPE html>
 			z-index: 1;
 			position: relative;
 		}
-		.filter-clear:hover { color: rgb(200, 200, 200); }
+		.filter-bar button.filter-clear:hover { color: rgb(200, 200, 200); }
 		.cmd-detail-block {
 			padding: 2px 0 2px 40px;
 			font-size: 12px;
@@ -215,7 +216,10 @@ const indexTemplate = `<!DOCTYPE html>
 			color: rgb(60, 60, 60);
 			user-select: none;
 		}
-		.line-gutter.executable { color: rgb(20, 236, 155); }
+		.line-gutter.covered { color: rgb(20, 236, 155); }
+		.line-gutter.unmeasured { color: rgb(200, 140, 60); }
+		.line-gutter.executable { color: rgb(100, 100, 100); }
+		.pkg-row.active-script { background: rgb(25, 30, 25); border-left: 2px solid rgb(128, 200, 128); padding-left: 6px; }
 
 		/* Source view */
 		.src-view {
@@ -324,8 +328,8 @@ const indexTemplate = `<!DOCTYPE html>
 
 			<div class="filter-bar">
 				<input type="text" id="filter" placeholder="pattern" size="30" onkeydown="if(event.key==='Enter')loadPackages()"><button class="filter-clear" id="filter-clear" onclick="clearFilter()" title="clear filter" style="display:none">&times;</button>
-				<input type="number" id="minCov" placeholder="min%" size="5" step="0.1" min="0" max="100">
-				<input type="number" id="maxCov" placeholder="max%" size="5" step="0.1" min="0" max="100">
+				<input type="number" id="minCov" placeholder="min%" size="5" step="0.1" min="0" max="100" onkeydown="if(event.key==='Enter')loadPackages()">
+				<input type="number" id="maxCov" placeholder="max%" size="5" step="0.1" min="0" max="100" onkeydown="if(event.key==='Enter')loadPackages()">
 				<button onclick="loadPackages()">filter</button>
 			</div>
 			<div class="filter-feedback" id="filter-feedback"></div>
@@ -360,12 +364,25 @@ const indexTemplate = `<!DOCTYPE html>
 
 	<script>
 		var totalPackageCount = {{.Summary.TotalPackages}};
+		var hasBaseline = {{.HasBaseline}};
+		var hasScripts = {{.HasScripts}};
+		var fnStartLines = {};
+
+		function isValidTab(name) {
+			if (name === 'coverage') return true;
+			if (name === 'diff') return hasBaseline;
+			if (name === 'scripts') return hasScripts;
+			return false;
+		}
 
 		function switchTab(name) {
+			if (!isValidTab(name)) name = 'coverage';
 			document.querySelectorAll('.tab-content').forEach(function(el) { el.style.display = 'none'; });
 			document.querySelectorAll('.tab-btn').forEach(function(el) { el.classList.remove('active'); });
-			document.getElementById(name + '-view').style.display = '';
-			document.querySelector('[data-tab="' + name + '"]').classList.add('active');
+			var viewEl = document.getElementById(name + '-view');
+			if (viewEl) viewEl.style.display = '';
+			var btnEl = document.querySelector('[data-tab="' + name + '"]');
+			if (btnEl) btnEl.classList.add('active');
 			updateURL();
 		}
 
@@ -400,18 +417,21 @@ const indexTemplate = `<!DOCTYPE html>
 			document.getElementById('filter-clear').style.display = v ? '' : 'none';
 		}
 
+		var packagesReqId = 0;
+
 		function loadPackages() {
 			var filter = document.getElementById('filter').value;
 			var minCov = document.getElementById('minCov').value;
 			var maxCov = document.getElementById('maxCov').value;
 			var url = '/api/packages?';
 			if (filter) url += 'pattern=' + encodeURIComponent(filter) + '&';
-			if (minCov) url += 'min_coverage=' + (parseFloat(minCov) / 100) + '&';
-			if (maxCov) url += 'max_coverage=' + (parseFloat(maxCov) / 100) + '&';
+			if (minCov !== '') url += 'min_coverage=' + encodeURIComponent(parseFloat(minCov) / 100) + '&';
+			if (maxCov !== '') url += 'max_coverage=' + encodeURIComponent(parseFloat(maxCov) / 100) + '&';
 
 			updateFilterClear();
 			updateURL();
 
+			var reqId = ++packagesReqId;
 			var c = document.getElementById('packages-list');
 			c.innerHTML = '<div class="loading-msg">loading...</div>';
 			document.getElementById('filter-feedback').textContent = '';
@@ -422,6 +442,7 @@ const indexTemplate = `<!DOCTYPE html>
 					return r.json();
 				})
 				.then(function(data) {
+					if (reqId !== packagesReqId) return;
 					if (!data || data.length === 0) {
 						c.innerHTML = '<div class="empty-msg">no packages match filter</div>';
 						document.getElementById('filter-feedback').textContent = 'showing 0 of ' + totalPackageCount + ' packages';
@@ -429,29 +450,42 @@ const indexTemplate = `<!DOCTYPE html>
 					}
 					document.getElementById('filter-feedback').textContent = 'showing ' + data.length + ' of ' + totalPackageCount + ' packages';
 					var html = '';
-					data.forEach(function(pkg) {
-						var id = pkg.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+					data.forEach(function(pkg, pkgIdx) {
+						var id = 'pkg_' + pkgIdx;
 						html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
-							'<span class="pkg-name">' + pkg.ImportPath + '</span>' +
+							'<span class="pkg-name">' + escapeHTML(pkg.ImportPath) + '</span>' +
 							'<span class="pkg-cov ' + covClass(pkg.CoverageRate) + '">' +
 							pct(pkg.CoverageRate) + ' (' + pkg.CoveredLines + '/' + pkg.TotalLines + ')' +
 							'</span></div>' +
 							'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 						if (pkg.Functions && pkg.Functions.length > 0) {
 							// Group functions by file so we emit one source div per file.
-							var seenFiles = {};
+							var fileIds = {};
+							var nextFileIdx = 0;
+							var emittedFiles = {};
 							pkg.Functions.forEach(function(fn) {
-								var srcId = 'src_' + id + '_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
+								var srcId = '';
+								if (fn.File) {
+									if (fileIds[fn.File] === undefined) {
+										fileIds[fn.File] = nextFileIdx++;
+									}
+									srcId = 'src_' + pkgIdx + '_' + fileIds[fn.File];
+								}
 								var startLine = (fn.Units && fn.Units.length > 0) ? fn.Units[0].StartLine : 0;
-								var clickSrc = hasSource && fn.File ? ' onclick="toggleSource(\'' + encodeURIComponent(fn.File) + '\',\'' + srcId + '\',' + startLine + ')"' : '';
+								if (startLine > 0) {
+									fnStartLines[pkg.ImportPath + '\x00' + fn.Name] = startLine;
+								}
+								var clickSrc = hasSource && fn.File
+									? ' data-file="' + escapeHTML(fn.File) + '" data-src-id="' + srcId + '" data-start-line="' + startLine + '" onclick="toggleSource(this)"'
+									: '';
 								var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
 								html += '<div class="fn-row" style="' + cursor + '"' + clickSrc + '>' +
-									'<span class="fn-name">' + fn.Name + '</span>' +
+									'<span class="fn-name">' + escapeHTML(fn.Name) + '</span>' +
 									'<span class="fn-cov ' + covClass(fn.CoverageRate) + '">' + pct(fn.CoverageRate) + '</span>' +
 									'</div>';
-								if (fn.File && !seenFiles[fn.File]) {
+								if (fn.File && !emittedFiles[fn.File]) {
 									html += '<div id="' + srcId + '" style="display:none"></div>';
-									seenFiles[fn.File] = true;
+									emittedFiles[fn.File] = true;
 								}
 							});
 						}
@@ -460,36 +494,50 @@ const indexTemplate = `<!DOCTYPE html>
 					c.innerHTML = html;
 				})
 				.catch(function(err) {
-					c.innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
+					if (reqId !== packagesReqId) return;
+					c.innerHTML = '<div class="error-msg">error: ' + escapeHTML(err.message) + '</div>';
 				});
 		}
 
 		var hasSource = {{.HasSource}};
 		var sourceCache = {};
 		var attrCache = {};
+		var sourceReqId = 0;
 
 		function escapeHTML(s) {
-			return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+			return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 		}
 
 		function togglePkg(id) {
 			var el = document.getElementById('fns-' + id);
+			if (!el) return;
 			el.style.display = el.style.display === 'none' ? '' : 'none';
 		}
 
-		function toggleSource(file, containerId, scrollLine) {
+		function toggleSource(rowEl) {
+			if (!rowEl) return;
+			var file = rowEl.getAttribute('data-file');
+			var containerId = rowEl.getAttribute('data-src-id');
+			var scrollLine = parseInt(rowEl.getAttribute('data-start-line') || '0', 10);
 			var el = document.getElementById(containerId);
-			if (el.style.display !== 'none') {
+			if (!el || !file) return;
+			var alreadyHere = el.style.display !== 'none' && rowEl.nextElementSibling === el;
+			if (alreadyHere) {
 				el.style.display = 'none';
 				return;
 			}
-			file = decodeURIComponent(file);
+			rowEl.insertAdjacentElement('afterend', el);
 			function scrollToLine() {
 				if (scrollLine > 0) {
+					var srcView = el.querySelector('.src-view');
 					var target = el.querySelector('[data-line="' + scrollLine + '"]');
-					if (target) target.scrollIntoView({block: 'center', behavior: 'smooth'});
+					if (srcView && target) {
+						srcView.scrollTop = Math.max(0, target.offsetTop - srcView.offsetTop - Math.floor(srcView.clientHeight / 3));
+					}
 				}
 			}
+			var reqId = ++sourceReqId;
+			el.dataset.reqId = String(reqId);
 			if (sourceCache[file]) {
 				el.innerHTML = renderSource(sourceCache[file]);
 				el.style.display = '';
@@ -504,8 +552,9 @@ const indexTemplate = `<!DOCTYPE html>
 					return r.json();
 				})
 				.then(function(data) {
+					if (el.dataset.reqId !== String(reqId)) return;
 					if (data.error) {
-						el.innerHTML = '<div class="src-view src-nodata">' + data.error + '</div>';
+						el.innerHTML = '<div class="src-view src-nodata">' + escapeHTML(data.error) + '</div>';
 						return;
 					}
 					sourceCache[file] = data;
@@ -513,7 +562,8 @@ const indexTemplate = `<!DOCTYPE html>
 					scrollToLine();
 				})
 				.catch(function(err) {
-					el.innerHTML = '<div class="src-view error-msg">' + err.message + '</div>';
+					if (el.dataset.reqId !== String(reqId)) return;
+					el.innerHTML = '<div class="src-view error-msg">' + escapeHTML(err.message) + '</div>';
 				});
 		}
 
@@ -536,7 +586,7 @@ const indexTemplate = `<!DOCTYPE html>
 			var html = '<div class="src-view" data-file="' + escapeHTML(data.file || '') + '">';
 			lines.forEach(function(line, i) {
 				var num = i + 1;
-				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+				var escaped = escapeHTML(line);
 				var cls = 'src-nodata';
 				var countStr = '     ';
 				var countCls = 'src-count';
@@ -557,7 +607,7 @@ const indexTemplate = `<!DOCTYPE html>
 						}
 					}
 				}
-				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
+				var titleAttr = title ? ' title="' + escapeHTML(title) + '"' : '';
 				var lineCls = clickable ? 'src-line src-clickable' : 'src-line';
 				var clickAttr = clickable ? ' onclick="toggleAttrDrawer(this)"' : '';
 				html += '<div class="' + lineCls + '" data-line="' + num + '"' + titleAttr + clickAttr + '><span class="src-num">' + num + '</span><span class="' + countCls + '">' + countStr + '</span><span class="' + cls + '">' + escaped + '</span></div>';
@@ -669,7 +719,7 @@ const indexTemplate = `<!DOCTYPE html>
 					renderDiffPackages();
 				})
 				.catch(function(err) {
-					document.getElementById('diff-summary-bar').innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
+					document.getElementById('diff-summary-bar').innerHTML = '<div class="error-msg">error: ' + escapeHTML(err.message) + '</div>';
 				});
 		}
 
@@ -707,10 +757,10 @@ const indexTemplate = `<!DOCTYPE html>
 				return;
 			}
 			var html = '';
-			list.forEach(function(pd) {
-				var id = 'diff_' + pd.ImportPath.replace(/[^a-zA-Z0-9]/g, '_');
+			list.forEach(function(pd, pkgIdx) {
+				var id = 'diff_' + pkgIdx;
 				html += '<div class="pkg-row" onclick="togglePkg(\'' + id + '\')">' +
-					'<span class="pkg-name">' + pd.ImportPath + '</span>' +
+					'<span class="pkg-name">' + escapeHTML(pd.ImportPath) + '</span>' +
 					'<span class="pkg-cov"><span class="' + deltaClass(pd.Delta) + '">' +
 					deltaPrefix(pd.Delta) + ' ' + (pd.Delta > 0 ? '+' : '') + pct(pd.Delta) + '</span> ' +
 					'<span class="cov-none">' + pct(pd.BaselineRate) + ' &rarr; ' + pct(pd.CurrentRate) + '</span>' +
@@ -718,21 +768,30 @@ const indexTemplate = `<!DOCTYPE html>
 					'<div class="fn-list" id="fns-' + id + '" style="display:none">';
 				if (pd.Functions && pd.Functions.length > 0) {
 					pd.Functions.sort(function(a, b) { return Math.abs(b.Delta) - Math.abs(a.Delta); });
-					var seenDiffFiles = {};
+					var fileIds = {};
+					var nextFileIdx = 0;
+					var emittedFiles = {};
 					pd.Functions.forEach(function(fn) {
-						var dsrcId = 'dsrc_' + id + '_' + (fn.File || '').replace(/[^a-zA-Z0-9]/g, '_');
-						var startLine = 0;
-						var clickDSrc = hasSource && fn.File ? ' onclick="toggleDiffSource(\'' + encodeURIComponent(fn.File) + '\',\'' + dsrcId + '\',' + startLine + ')"' : '';
+						var dsrcId = '';
+						if (fn.File) {
+							if (fileIds[fn.File] === undefined) {
+								fileIds[fn.File] = nextFileIdx++;
+							}
+							dsrcId = 'dsrc_' + pkgIdx + '_' + fileIds[fn.File];
+						}
+						var clickDSrc = hasSource && fn.File
+							? ' data-file="' + escapeHTML(fn.File) + '" data-src-id="' + dsrcId + '" data-pkg="' + escapeHTML(pd.ImportPath) + '" data-fn-name="' + escapeHTML(fn.Name) + '" onclick="toggleDiffSource(this)"'
+							: '';
 						var cursor = hasSource && fn.File ? 'cursor:pointer;' : '';
 						html += '<div class="fn-row" style="' + cursor + '"' + clickDSrc + '>' +
-							'<span class="fn-name">' + fn.Name + '</span>' +
+							'<span class="fn-name">' + escapeHTML(fn.Name) + '</span>' +
 							'<span class="fn-cov">' +
 							'<span class="' + deltaClass(fn.Delta) + '">' + deltaPrefix(fn.Delta) + ' ' + (fn.Delta > 0 ? '+' : '') + pct(fn.Delta) + '</span>' +
 							' <span class="cov-none">' + pct(fn.BaselineRate) + ' &rarr; ' + pct(fn.CurrentRate) + '</span>' +
 							'</span></div>';
-						if (fn.File && !seenDiffFiles[fn.File]) {
+						if (fn.File && !emittedFiles[fn.File]) {
 							html += '<div id="' + dsrcId + '" style="display:none"></div>';
-							seenDiffFiles[fn.File] = true;
+							emittedFiles[fn.File] = true;
 						}
 					});
 				} else {
@@ -747,20 +806,34 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 
 		var diffSourceCache = {};
+		var diffSourceReqId = 0;
 
-		function toggleDiffSource(file, containerId, scrollLine) {
+		function toggleDiffSource(rowEl) {
+			if (!rowEl) return;
+			var file = rowEl.getAttribute('data-file');
+			var containerId = rowEl.getAttribute('data-src-id');
+			var pkg = rowEl.getAttribute('data-pkg') || '';
+			var fnName = rowEl.getAttribute('data-fn-name') || '';
+			var scrollLine = fnStartLines[pkg + '\x00' + fnName] || 0;
 			var el = document.getElementById(containerId);
-			if (el.style.display !== 'none') {
+			if (!el || !file) return;
+			var alreadyHere = el.style.display !== 'none' && rowEl.nextElementSibling === el;
+			if (alreadyHere) {
 				el.style.display = 'none';
 				return;
 			}
-			file = decodeURIComponent(file);
+			rowEl.insertAdjacentElement('afterend', el);
 			function scrollToLine() {
 				if (scrollLine > 0) {
+					var srcView = el.querySelector('.src-view');
 					var target = el.querySelector('[data-line="' + scrollLine + '"]');
-					if (target) target.scrollIntoView({block: 'center', behavior: 'smooth'});
+					if (srcView && target) {
+						srcView.scrollTop = Math.max(0, target.offsetTop - srcView.offsetTop - Math.floor(srcView.clientHeight / 3));
+					}
 				}
 			}
+			var reqId = ++diffSourceReqId;
+			el.dataset.reqId = String(reqId);
 			if (diffSourceCache[file]) {
 				el.innerHTML = renderDiffSource(diffSourceCache[file]);
 				el.style.display = '';
@@ -775,8 +848,9 @@ const indexTemplate = `<!DOCTYPE html>
 					return r.json();
 				})
 				.then(function(data) {
+					if (el.dataset.reqId !== String(reqId)) return;
 					if (data.error) {
-						el.innerHTML = '<div class="src-view src-nodata">' + data.error + '</div>';
+						el.innerHTML = '<div class="src-view src-nodata">' + escapeHTML(data.error) + '</div>';
 						return;
 					}
 					diffSourceCache[file] = data;
@@ -784,7 +858,8 @@ const indexTemplate = `<!DOCTYPE html>
 					scrollToLine();
 				})
 				.catch(function(err) {
-					el.innerHTML = '<div class="src-view error-msg">' + err.message + '</div>';
+					if (el.dataset.reqId !== String(reqId)) return;
+					el.innerHTML = '<div class="src-view error-msg">' + escapeHTML(err.message) + '</div>';
 				});
 		}
 
@@ -814,7 +889,7 @@ const indexTemplate = `<!DOCTYPE html>
 			var html = '<div class="src-view">';
 			lines.forEach(function(line, i) {
 				var num = i + 1;
-				var escaped = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+				var escaped = escapeHTML(line);
 				var bv = baseCov[num];
 				var cv = currCov[num];
 				var hasBase = bv !== undefined;
@@ -850,7 +925,7 @@ const indexTemplate = `<!DOCTYPE html>
 					countCls = 'src-count' + (changed ? ' diff-changed' : '');
 				}
 
-				var titleAttr = title ? ' title="' + title.replace(/"/g,'&quot;') + '"' : '';
+				var titleAttr = title ? ' title="' + escapeHTML(title) + '"' : '';
 				html += '<div class="src-line" data-line="' + num + '"' + titleAttr + '>' +
 					'<span class="src-num">' + num + '</span>' +
 					'<span class="' + countCls + '">' + countStr + '</span>' +
@@ -861,6 +936,14 @@ const indexTemplate = `<!DOCTYPE html>
 		}
 
 		// Scripts
+		var scriptDetailReqId = 0;
+
+		function jumpToPackage(pkg) {
+			switchTab('coverage');
+			document.getElementById('filter').value = pkg;
+			loadPackages();
+		}
+
 		function loadScriptsList() {
 			var c = document.getElementById('scripts-list');
 			c.innerHTML = '<div class="loading-msg">loading...</div>';
@@ -877,8 +960,8 @@ const indexTemplate = `<!DOCTYPE html>
 					list.sort(function(a, b) { return a.name < b.name ? -1 : 1; });
 					var html = '<div class="section-header">scripts</div>';
 					list.forEach(function(s) {
-						html += '<div class="pkg-row" onclick="loadScriptDetail(\'' + s.name + '\')">' +
-							'<span class="pkg-name">' + s.name + '</span>' +
+						html += '<div class="pkg-row" data-script="' + escapeHTML(s.name) + '" onclick="loadScriptDetail(this.getAttribute(\'data-script\'))">' +
+							'<span class="pkg-name">' + escapeHTML(s.name) + '</span>' +
 							'<span class="pkg-cov cov-none">' + s.line_count + ' lines' +
 							(s.package_count > 0 ? ', ' + s.package_count + ' pkg' + (s.package_count !== 1 ? 's' : '') : '') +
 							'</span></div>';
@@ -886,12 +969,16 @@ const indexTemplate = `<!DOCTYPE html>
 					c.innerHTML = html;
 				})
 				.catch(function(err) {
-					c.innerHTML = '<div class="error-msg">error: ' + err.message + '</div>';
+					c.innerHTML = '<div class="error-msg">error: ' + escapeHTML(err.message) + '</div>';
 				});
 		}
 
 		function loadScriptDetail(name) {
-			document.getElementById('script-detail-name').textContent = name;
+			var reqId = ++scriptDetailReqId;
+			document.querySelectorAll('#scripts-list .pkg-row').forEach(function(row) {
+				row.classList.toggle('active-script', row.getAttribute('data-script') === name);
+			});
+			document.getElementById('script-detail-name').textContent = 'script: ' + name + '.txtar';
 			document.getElementById('script-detail-packages').innerHTML = '';
 			document.getElementById('script-detail-lines').innerHTML = '<span class="loading-msg">loading...</span>';
 			document.getElementById('script-detail').style.display = '';
@@ -901,14 +988,14 @@ const indexTemplate = `<!DOCTYPE html>
 					return r.json();
 				})
 				.then(function(info) {
-					document.getElementById('script-detail-name').textContent = info.name;
+					if (reqId !== scriptDetailReqId) return;
+					document.getElementById('script-detail-name').textContent = 'script: ' + info.name + '.txtar';
 					var pkgHtml = '';
 					if (info.packages && info.packages.length > 0) {
 						pkgHtml = 'covers: ';
 						info.packages.forEach(function(p, i) {
 							if (i > 0) pkgHtml += ', ';
-							pkgHtml += '<a href="#" onclick="switchTab(\'coverage\');document.getElementById(\'filter\').value=\'' +
-								p.replace(/'/g, "\\'") + '\';loadPackages();return false;">' + p + '</a>';
+							pkgHtml += '<a href="#" data-pkg="' + escapeHTML(p) + '" onclick="jumpToPackage(this.getAttribute(\'data-pkg\'));return false;">' + escapeHTML(p) + '</a>';
 						});
 					} else {
 						pkgHtml = '<span class="cov-none">no coverage data (use -script-coverage to link per-script coverage directories)</span>';
@@ -916,11 +1003,19 @@ const indexTemplate = `<!DOCTYPE html>
 					document.getElementById('script-detail-packages').innerHTML = pkgHtml;
 					var container = document.getElementById('script-detail-lines');
 					var html = '';
-					info.lines.forEach(function(ln) {
-						var cls = 'line-' + ln.kind;
+					(info.lines || []).forEach(function(ln) {
+						var cls = 'line-' + escapeHTML(ln.kind);
 						var num = String(ln.number).padStart(4, ' ');
-						var text = ln.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-						var gutter = ln.executed ? '<span class="line-gutter executable">&#x25cf;</span>' : '<span class="line-gutter"> </span>';
+						var text = escapeHTML(ln.text);
+						var gutter = '<span class="line-gutter"> </span>';
+						if (ln.coverage && ln.coverage.length > 0) {
+							gutter = '<span class="line-gutter covered" title="executed with coverage">&#x25cf;</span>';
+						} else if (ln.pod_status === 'absent' || ln.pod_status === 'load_error') {
+							var exitNote = (ln.exit_code !== undefined && ln.exit_code !== null) ? ' (exit ' + ln.exit_code + ', no coverage pod)' : ' (no coverage pod)';
+							gutter = '<span class="line-gutter unmeasured" title="executed' + escapeHTML(exitNote) + '">&#x25cb;</span>';
+						} else if (ln.executed) {
+							gutter = '<span class="line-gutter executable" title="script statement">&#x00b7;</span>';
+						}
 						html += '<div style="white-space:pre"><span class="line-num">' + num + '</span> ' + gutter + ' <span class="' + cls + '">' + text + '</span>';
 						if (ln.coverage && ln.coverage.length > 0) {
 							var badgeId = 'cov_detail_' + ln.number;
@@ -932,8 +1027,8 @@ const indexTemplate = `<!DOCTYPE html>
 							html += '<div class="cmd-detail-block" id="' + badgeId + '" style="display:none">';
 							ln.coverage.forEach(function(c) {
 								var rate = (c.coverage_rate * 100).toFixed(1);
-								var cls2 = c.coverage_rate > 0.8 ? 'cov-high' : c.coverage_rate > 0.5 ? 'cov-mid' : 'cov-low';
-								html += '<div><span class="' + cls2 + '">' + rate + '%</span> ' + c.import_path + ' <span class="cov-none">(' + c.covered_lines + '/' + c.total_lines + ')</span></div>';
+								var cls2 = covClass(c.coverage_rate);
+								html += '<div><span class="' + cls2 + '">' + rate + '%</span> <a href="#" data-pkg="' + escapeHTML(c.import_path) + '" onclick="jumpToPackage(this.getAttribute(\'data-pkg\'));return false;">' + escapeHTML(c.import_path) + '</a> <span class="cov-none">(' + c.covered_lines + '/' + c.total_lines + ')</span></div>';
 							});
 							html += '</div>';
 						}
@@ -941,7 +1036,8 @@ const indexTemplate = `<!DOCTYPE html>
 					container.innerHTML = html;
 				})
 				.catch(function(err) {
-					document.getElementById('script-detail-lines').innerHTML = '<span class="error-msg">' + err.message + '</span>';
+					if (reqId !== scriptDetailReqId) return;
+					document.getElementById('script-detail-lines').innerHTML = '<span class="error-msg">' + escapeHTML(err.message) + '</span>';
 				});
 		}
 
@@ -953,8 +1049,10 @@ const indexTemplate = `<!DOCTYPE html>
 			if (tab !== 'coverage') params.set('tab', tab);
 			var filter = document.getElementById('filter').value;
 			if (filter) params.set('filter', filter);
-			if (diffSort !== 'delta') params.set('sort', diffSort);
-			if (hideUnchanged) params.set('hide', '1');
+			if (tab === 'diff') {
+				if (diffSort !== 'delta') params.set('sort', diffSort);
+				if (!hideUnchanged) params.set('hide', '0');
+			}
 			var qs = params.toString();
 			var url = window.location.pathname + (qs ? '?' + qs : '');
 			history.replaceState(null, '', url);
@@ -969,7 +1067,7 @@ const indexTemplate = `<!DOCTYPE html>
 				document.getElementById('filter').value = filter;
 				updateFilterClear();
 			}
-			if (sort) diffSort = sort;
+			if (sort === 'delta' || sort === 'name') diffSort = sort;
 			var hide = params.get('hide');
 			if (hide === '1') {
 				hideUnchanged = true;
@@ -977,7 +1075,7 @@ const indexTemplate = `<!DOCTYPE html>
 				hideUnchanged = false;
 			}
 			document.getElementById('hide-unchanged').classList.toggle('active', hideUnchanged);
-			return tab || 'coverage';
+			return isValidTab(tab) ? tab : 'coverage';
 		}
 
 		// Lazy-load tab data.
@@ -1016,7 +1114,9 @@ const indexTemplate = `<!DOCTYPE html>
 			var visibleTab = document.querySelector('.tab-content:not([style*="display: none"]):not([style*="display:none"])');
 			if (!visibleTab) return;
 
-			var rows = Array.prototype.slice.call(visibleTab.querySelectorAll('.pkg-row, .fn-row'));
+			var rows = Array.prototype.slice.call(visibleTab.querySelectorAll('.pkg-row, .fn-row')).filter(function(el) {
+				return el.offsetParent !== null;
+			});
 			if (rows.length === 0) return;
 
 			var focused = visibleTab.querySelector('.pkg-row.focused, .fn-row.focused');

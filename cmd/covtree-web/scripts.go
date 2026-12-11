@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/covutil/covtree"
@@ -26,11 +27,13 @@ type ScriptInfo struct {
 
 // ScriptLine holds a single line from a scripttest file with classification.
 type ScriptLine struct {
-	Number   int               `json:"number"`
-	Text     string            `json:"text"`
-	Kind     string            `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
-	Executed bool              `json:"executed"`
-	Coverage []PackageCoverage `json:"coverage,omitempty"` // per-command coverage for exec lines
+	Number    int               `json:"number"`
+	Text      string            `json:"text"`
+	Kind      string            `json:"kind"` // "command", "comment", "condition", "file-header", "blank"
+	Executed  bool              `json:"executed"`
+	ExitCode  *int              `json:"exit_code,omitempty"`
+	PodStatus string            `json:"pod_status,omitempty"`
+	Coverage  []PackageCoverage `json:"coverage,omitempty"` // per-command coverage for exec lines
 }
 
 // PackageCoverage summarizes coverage for one package from a single command.
@@ -67,9 +70,10 @@ func classifyLine(line string, inFileBody bool) string {
 }
 
 // parseScriptLines reads a txtar-style script and classifies each line.
-func parseScriptLines(data []byte) []ScriptLine {
-	var lines []ScriptLine
+func parseScriptLines(data []byte) ([]ScriptLine, error) {
+	lines := []ScriptLine{}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	num := 0
 	inFileBody := false
 	for scanner.Scan() {
@@ -87,7 +91,10 @@ func parseScriptLines(data []byte) []ScriptLine {
 			inFileBody = true
 		}
 	}
-	return lines
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return lines, nil
 }
 
 // loadScripts finds txtar files matching pattern and builds ScriptInfo entries.
@@ -117,9 +124,13 @@ func loadScriptsWithAttribution(pattern string, tree *covtree.CoverageTree, cove
 			return nil, nil, err
 		}
 		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		lines, err := parseScriptLines(data)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse script %s: %w", path, err)
+		}
 		info := &ScriptInfo{
 			Name:  name,
-			Lines: parseScriptLines(data),
+			Lines: lines,
 		}
 
 		// Try per-script coverage directory first.
@@ -132,6 +143,7 @@ func loadScriptsWithAttribution(pattern string, tree *covtree.CoverageTree, cove
 					for importPath := range covTree.Packages {
 						info.Packages = append(info.Packages, importPath)
 					}
+					sort.Strings(info.Packages)
 				}
 			}
 		}
@@ -189,8 +201,7 @@ func loadPerCommandCoverageWithGraph(info *ScriptInfo, graph *attribution.Graph)
 		if !e.IsDir() {
 			continue
 		}
-		var idx int
-		if _, err := fmt.Sscanf(e.Name(), "cmd-%d", &idx); err == nil {
+		if idx, ok := parseCmdDirIndex(e.Name()); ok {
 			dirs = append(dirs, cmdDir{idx, filepath.Join(info.CoverDir, e.Name())})
 		}
 	}
@@ -230,6 +241,9 @@ func loadPerCommandCoverageWithGraph(info *ScriptInfo, graph *attribution.Graph)
 			if lineIdx >= nextSearchLine {
 				nextSearchLine = lineIdx + 1
 			}
+			exitCode := m.ExitCode
+			info.Lines[lineIdx].ExitCode = &exitCode
+			info.Lines[lineIdx].PodStatus = m.PodStatus
 			if m.PodStatus == "absent" || m.PodStatus == "load_error" {
 				continue
 			}
@@ -427,5 +441,23 @@ func correlatePackages(scriptName string, tree *covtree.CoverageTree) []string {
 	if len(pkgs) == 0 {
 		return nil
 	}
+	sort.Strings(pkgs)
 	return pkgs
+}
+
+func parseCmdDirIndex(name string) (int, bool) {
+	s, ok := strings.CutPrefix(name, "cmd-")
+	if !ok || s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(s)
+	if err != nil || idx < 0 {
+		return 0, false
+	}
+	return idx, true
 }

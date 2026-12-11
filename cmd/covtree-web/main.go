@@ -14,6 +14,7 @@
 //	-baseline directory       baseline coverage directory for diff view
 //	-scripts glob             glob pattern for scripttest txtar files
 //	-script-coverage directory override per-script coverage dir (default: coverage/ next to scripts)
+//	-src directory            source directory for source-level coverage view (default .)
 //	-http address             HTTP server address (default :8080)
 //	-title string             custom title for the web interface
 //	-open                     open browser automatically after starting server
@@ -41,9 +42,12 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -195,22 +199,28 @@ func main() {
 		Handler: mux,
 	}
 
+	ln, err := net.Listen("tcp", *httpAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", *httpAddr, err)
+	}
+
+	listenURL := formatListenURL(ln.Addr().String())
 	log.Printf("loaded %d packages from %s", len(server.State().Tree.Packages), *inputDir)
 	if *watch {
-		log.Printf("serving coverage web interface at http://localhost%s (with auto-reload)", *httpAddr)
+		log.Printf("serving coverage web interface at %s (with auto-reload)", listenURL)
 	} else {
-		log.Printf("serving coverage web interface at http://localhost%s", *httpAddr)
+		log.Printf("serving coverage web interface at %s", listenURL)
 	}
 
 	// Open browser if requested
 	if *openBrowser {
 		go func() {
 			time.Sleep(500 * time.Millisecond) // Give server time to start
-			openURL(fmt.Sprintf("http://localhost%s", *httpAddr))
+			openURL(listenURL)
 		}()
 	}
 
-	if err := httpServer.ListenAndServe(); err != nil {
+	if err := httpServer.Serve(ln); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }
@@ -228,6 +238,7 @@ The flags are:
 	-baseline directory       baseline coverage directory for diff view
 	-scripts glob             glob pattern for scripttest txtar files
 	-script-coverage directory override per-script coverage dir (default: coverage/ next to scripts)
+	-src directory            source directory for source-level coverage view (default .)
 	-http address             HTTP server address (default :8080)
 	-title string             custom title for the web interface
 	-open                     open browser automatically after starting server
@@ -280,15 +291,21 @@ func (s *WebServer) SetupRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/favicon.ico", s.handleFavicon)
 }
 
+var parsedIndexTemplate = template.Must(template.New("index").Funcs(template.FuncMap{
+	"mult": func(a, b float64) float64 { return a * b },
+}).Parse(indexTemplate))
+
+func writeJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("json encode error: %v", err)
+	}
+}
+
 func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
-
-	tmpl := template.Must(template.New("index").Funcs(template.FuncMap{
-		"mult": func(a, b float64) float64 { return a * b },
-	}).Parse(indexTemplate))
 
 	state := s.State()
 	data := struct {
@@ -308,7 +325,7 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.Execute(w, data); err != nil {
+	if err := parsedIndexTemplate.Execute(w, data); err != nil {
 		log.Printf("template error: %v", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
@@ -316,14 +333,22 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func (s *WebServer) handleAPISummary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.State().Tree.Summary())
+	writeJSON(w, s.State().Tree.Summary())
 }
 
 func (s *WebServer) handleAPIPackages(w http.ResponseWriter, r *http.Request) {
-	filterObj := parseFilterFromQuery(r)
-	packages := s.State().Tree.FilterPackages(filterObj)
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(packages)
+	filterObj, err := parseFilterFromQuery(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	packages := s.State().Tree.FilterPackages(filterObj)
+	if packages == nil {
+		packages = []*covtree.PackageNode{}
+	}
+	writeJSON(w, packages)
 }
 
 func (s *WebServer) handleAPIPackage(w http.ResponseWriter, r *http.Request) {
@@ -334,12 +359,12 @@ func (s *WebServer) handleAPIPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(pkg)
+	writeJSON(w, pkg)
 }
 
 func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"status":         "ok",
 		"total_packages": len(s.State().Tree.Packages),
 		"title":          s.Title,
@@ -352,7 +377,7 @@ func (s *WebServer) handleAPIDiff(w http.ResponseWriter, r *http.Request) {
 	state := s.State()
 	if state.Diff == nil {
 		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, map[string]string{
 			"error": "no baseline configured; use -baseline flag",
 		})
 		return
@@ -363,12 +388,12 @@ func (s *WebServer) handleAPIDiff(w http.ResponseWriter, r *http.Request) {
 		pd, ok := state.Diff.Packages[pkg]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]string{
+			writeJSON(w, map[string]string{
 				"error": "package not found in diff",
 			})
 			return
 		}
-		json.NewEncoder(w).Encode(pd)
+		writeJSON(w, pd)
 		return
 	}
 
@@ -378,22 +403,25 @@ func (s *WebServer) handleAPIDiff(w http.ResponseWriter, r *http.Request) {
 			Summary  covtree.DiffSummary    `json:"summary"`
 			Packages []*covtree.PackageDiff `json:"packages"`
 		}
-		fd := fullDiff{Summary: state.Diff.Summary}
+		fd := fullDiff{
+			Summary:  state.Diff.Summary,
+			Packages: make([]*covtree.PackageDiff, 0, len(state.Diff.Packages)),
+		}
 		for _, pd := range state.Diff.Packages {
 			fd.Packages = append(fd.Packages, pd)
 		}
-		json.NewEncoder(w).Encode(fd)
+		writeJSON(w, fd)
 		return
 	}
 
-	json.NewEncoder(w).Encode(state.Diff.Summary)
+	writeJSON(w, state.Diff.Summary)
 }
 
 func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	state := s.State()
 	if state.Scripts == nil {
-		json.NewEncoder(w).Encode([]struct{}{})
+		writeJSON(w, []struct{}{})
 		return
 	}
 
@@ -402,12 +430,12 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 		info, ok := state.Scripts[name]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]string{
+			writeJSON(w, map[string]string{
 				"error": "script not found",
 			})
 			return
 		}
-		json.NewEncoder(w).Encode(info)
+		writeJSON(w, info)
 		return
 	}
 
@@ -417,7 +445,7 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 		LineCount    int    `json:"line_count"`
 		PackageCount int    `json:"package_count"`
 	}
-	var list []scriptSummary
+	list := make([]scriptSummary, 0, len(state.Scripts))
 	for _, info := range state.Scripts {
 		list = append(list, scriptSummary{
 			Name:         info.Name,
@@ -426,7 +454,7 @@ func (s *WebServer) handleAPIScripts(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	json.NewEncoder(w).Encode(list)
+	writeJSON(w, list)
 }
 
 type attributorEntry struct {
@@ -450,19 +478,19 @@ func (s *WebServer) handleAPIAttributors(w http.ResponseWriter, r *http.Request)
 	file := r.URL.Query().Get("file")
 	if file == "" {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		writeJSON(w, map[string]string{"error": "file parameter required"})
 		return
 	}
 
 	line, err := strconv.Atoi(r.URL.Query().Get("line"))
 	if err != nil || line <= 0 {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "line parameter must be a positive integer"})
+		writeJSON(w, map[string]string{"error": "line parameter must be a positive integer"})
 		return
 	}
 
 	entries := collectLineAttributors(s.State().Attribution, file, uint32(line))
-	json.NewEncoder(w).Encode(attributorsResponse{
+	writeJSON(w, attributorsResponse{
 		File:        file,
 		Line:        line,
 		Attributors: entries,
@@ -480,7 +508,7 @@ func collectLineAttributors(g *attribution.Graph, file string, line uint32) []at
 	}
 	byAttr := make(map[attrKey]attributorEntry)
 	for _, bk := range g.Blocks() {
-		if bk.File != file || line < bk.StartLine || line > bk.EndLine {
+		if !matchBlockFile(bk.File, file) || line < bk.StartLine || line > bk.EndLine {
 			continue
 		}
 		for _, e := range g.EdgesByBlock(bk) {
@@ -518,12 +546,124 @@ func collectLineAttributors(g *attribution.Graph, file string, line uint32) []at
 	return entries
 }
 
+func normalizeBlockPath(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	p = path.Clean(p)
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	if p == "." {
+		return ""
+	}
+	return p
+}
+
+func matchBlockFile(blockFile, query string) bool {
+	bf := normalizeBlockPath(blockFile)
+	q := normalizeBlockPath(query)
+	if bf == "" || q == "" {
+		return false
+	}
+	if bf == q {
+		return true
+	}
+	return strings.HasSuffix(bf, "/"+q)
+}
+
+func formatListenURL(addr string) string {
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return addr
+	}
+	if addr == "" {
+		return "http://localhost"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func isWithinDir(baseDir, targetPath string) bool {
+	rel, err := filepath.Rel(baseDir, targetPath)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func isFileInTrees(file string, trees ...*covtree.CoverageTree) bool {
+	for _, tree := range trees {
+		if tree == nil {
+			continue
+		}
+		for _, pkg := range tree.Packages {
+			for _, fn := range pkg.Functions {
+				if matchBlockFile(fn.File, file) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *WebServer) readSourceFile(file string, trees ...*covtree.CoverageTree) ([]byte, int, string) {
+	relPath := file
+	if strings.HasPrefix(file, s.ModulePath+"/") {
+		relPath = strings.TrimPrefix(file, s.ModulePath+"/")
+	}
+
+	absDir, err := filepath.Abs(s.SrcDir)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "invalid source directory"
+	}
+	absPath := filepath.Join(absDir, filepath.FromSlash(relPath))
+	if !isWithinDir(absDir, absPath) {
+		return nil, http.StatusForbidden, "path outside source directory"
+	}
+
+	realDir, err := filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return nil, http.StatusNotFound, "source directory not found"
+	}
+	realPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if !isFileInTrees(file, trees...) {
+				return nil, http.StatusForbidden, "file not in coverage data"
+			}
+			return nil, http.StatusNotFound, "file not found"
+		}
+		return nil, http.StatusForbidden, "path outside source directory"
+	}
+	if !isWithinDir(realDir, realPath) {
+		return nil, http.StatusForbidden, "path outside source directory"
+	}
+
+	if !isFileInTrees(file, trees...) {
+		return nil, http.StatusForbidden, "file not in coverage data"
+	}
+
+	src, err := os.ReadFile(realPath)
+	if err != nil {
+		return nil, http.StatusNotFound, "file not found"
+	}
+	return src, http.StatusOK, ""
+}
+
 func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	if s.ModulePath == "" {
 		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, map[string]string{
 			"error": "source view unavailable (no go.mod found in -src directory)",
 		})
 		return
@@ -532,35 +672,19 @@ func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
 	file := r.URL.Query().Get("file")
 	if file == "" {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		writeJSON(w, map[string]string{"error": "file parameter required"})
 		return
 	}
 
-	// Strip module path prefix to get relative path.
-	relPath := file
-	if strings.HasPrefix(file, s.ModulePath+"/") {
-		relPath = strings.TrimPrefix(file, s.ModulePath+"/")
-	}
-
-	// Guard against path traversal.
-	absDir, _ := filepath.Abs(s.SrcDir)
-	absPath := filepath.Join(absDir, filepath.FromSlash(relPath))
-	rel, err := filepath.Rel(absDir, absPath)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "path outside source directory"})
-		return
-	}
-
-	src, err := os.ReadFile(absPath)
-	if err != nil {
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
+	state := s.State()
+	src, status, errMsg := s.readSourceFile(file, state.Tree)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		writeJSON(w, map[string]string{"error": errMsg})
 		return
 	}
 
 	// Collect coverage blocks for this file from all packages.
-	state := s.State()
 	type block struct {
 		StartLine uint32 `json:"start_line"`
 		StartCol  uint32 `json:"start_col"`
@@ -568,10 +692,10 @@ func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
 		EndCol    uint32 `json:"end_col"`
 		Count     uint32 `json:"count"`
 	}
-	var blocks []block
+	blocks := []block{}
 	for _, pkg := range state.Tree.Packages {
 		for _, fn := range pkg.Functions {
-			if fn.File != file {
+			if !matchBlockFile(fn.File, file) {
 				continue
 			}
 			for _, u := range fn.Units {
@@ -586,7 +710,7 @@ func (s *WebServer) handleAPISource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"file":   file,
 		"source": string(src),
 		"blocks": blocks,
@@ -599,7 +723,7 @@ func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) 
 	state := s.State()
 	if state.Baseline == nil {
 		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, map[string]string{
 			"error": "no baseline configured; use -baseline flag",
 		})
 		return
@@ -607,7 +731,7 @@ func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) 
 
 	if s.ModulePath == "" {
 		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
+		writeJSON(w, map[string]string{
 			"error": "source view unavailable (no go.mod found in -src directory)",
 		})
 		return
@@ -616,30 +740,14 @@ func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) 
 	file := r.URL.Query().Get("file")
 	if file == "" {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "file parameter required"})
+		writeJSON(w, map[string]string{"error": "file parameter required"})
 		return
 	}
 
-	// Strip module path prefix to get relative path.
-	relPath := file
-	if strings.HasPrefix(file, s.ModulePath+"/") {
-		relPath = strings.TrimPrefix(file, s.ModulePath+"/")
-	}
-
-	// Guard against path traversal.
-	absDir, _ := filepath.Abs(s.SrcDir)
-	absPath := filepath.Join(absDir, filepath.FromSlash(relPath))
-	rel, err := filepath.Rel(absDir, absPath)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "path outside source directory"})
-		return
-	}
-
-	src, err := os.ReadFile(absPath)
-	if err != nil {
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
+	src, status, errMsg := s.readSourceFile(file, state.Tree, state.Baseline)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		writeJSON(w, map[string]string{"error": errMsg})
 		return
 	}
 
@@ -652,10 +760,10 @@ func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) 
 	}
 
 	collectBlocks := func(tree *covtree.CoverageTree) []block {
-		var blocks []block
+		blocks := []block{}
 		for _, pkg := range tree.Packages {
 			for _, fn := range pkg.Functions {
-				if fn.File != file {
+				if !matchBlockFile(fn.File, file) {
 					continue
 				}
 				for _, u := range fn.Units {
@@ -672,7 +780,7 @@ func (s *WebServer) handleAPIDiffSource(w http.ResponseWriter, r *http.Request) 
 		return blocks
 	}
 
-	json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"file":            file,
 		"source":          string(src),
 		"baseline_blocks": collectBlocks(state.Baseline),
@@ -687,9 +795,16 @@ func detectModulePath(dir string) string {
 		return ""
 	}
 	for _, line := range strings.Split(string(data), "\n") {
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "module ") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "module "))
+		if strings.HasPrefix(line, "module") && len(line) > len("module") && (line[len("module")] == ' ' || line[len("module")] == '\t') {
+			mod := strings.TrimSpace(line[len("module"):])
+			if uq, err := strconv.Unquote(mod); err == nil {
+				return uq
+			}
+			return mod
 		}
 	}
 	return ""
@@ -704,7 +819,7 @@ func (s *WebServer) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	</svg>`))
 }
 
-func parseFilterFromQuery(r *http.Request) covtree.Filter {
+func parseFilterFromQuery(r *http.Request) (covtree.Filter, error) {
 	filterObj := covtree.Filter{}
 
 	if pattern := r.URL.Query().Get("pattern"); pattern != "" {
@@ -712,18 +827,23 @@ func parseFilterFromQuery(r *http.Request) covtree.Filter {
 	}
 
 	if minCov := r.URL.Query().Get("min_coverage"); minCov != "" {
-		if f, err := strconv.ParseFloat(minCov, 64); err == nil {
-			filterObj.MinCoverage = f
+		f, err := strconv.ParseFloat(minCov, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return covtree.Filter{}, fmt.Errorf("invalid min_coverage: %q", minCov)
 		}
+		filterObj.MinCoverage = f
 	}
 
 	if maxCov := r.URL.Query().Get("max_coverage"); maxCov != "" {
-		if f, err := strconv.ParseFloat(maxCov, 64); err == nil {
-			filterObj.MaxCoverage = f
+		f, err := strconv.ParseFloat(maxCov, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return covtree.Filter{}, fmt.Errorf("invalid max_coverage: %q", maxCov)
 		}
+		filterObj.MaxCoverage = f
+		filterObj.HasMaxCoverage = true
 	}
 
-	return filterObj
+	return filterObj, nil
 }
 
 // openURL opens the specified URL in the default browser

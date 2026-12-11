@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -47,7 +50,10 @@ go 1.21
 -- main.go --
 package main
 `
-	lines := parseScriptLines([]byte(input))
+	lines, err := parseScriptLines([]byte(input))
+	if err != nil {
+		t.Fatalf("parseScriptLines: %v", err)
+	}
 	if len(lines) != 10 {
 		t.Fatalf("got %d lines, want 10", len(lines))
 	}
@@ -181,5 +187,107 @@ func TestLoadScriptsNoMatch(t *testing.T) {
 	}
 	if len(scripts) != 0 {
 		t.Errorf("got %d scripts, want 0", len(scripts))
+	}
+}
+
+func TestParseScriptLinesEmptyAndLong(t *testing.T) {
+	lines, err := parseScriptLines(nil)
+	if err != nil {
+		t.Fatalf("parseScriptLines(nil): %v", err)
+	}
+	if lines == nil {
+		t.Fatal("parseScriptLines(nil) returned nil, want non-nil empty slice")
+	}
+	data, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "[]" {
+		t.Errorf("json.Marshal(empty lines) = %s, want []", data)
+	}
+
+	// Line exceeding default 64KB bufio.Scanner limit.
+	longLine := "exec echo " + strings.Repeat("x", 100*1024) + "\n"
+	lines, err = parseScriptLines([]byte(longLine))
+	if err != nil {
+		t.Fatalf("parseScriptLines(long line): %v", err)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1", len(lines))
+	}
+}
+
+func TestParseCmdDirIndex(t *testing.T) {
+	tests := []struct {
+		name   string
+		want   int
+		wantOK bool
+	}{
+		{"cmd-0", 0, true},
+		{"cmd-12", 12, true},
+		{"cmd--1", 0, false},
+		{"cmd-0-bak", 0, false},
+		{"cmd-+1", 0, false},
+		{"cmd-", 0, false},
+		{"cmd-abc", 0, false},
+		{"other", 0, false},
+	}
+	for _, tt := range tests {
+		got, ok := parseCmdDirIndex(tt.name)
+		if ok != tt.wantOK || got != tt.want {
+			t.Errorf("parseCmdDirIndex(%q) = (%d, %v), want (%d, %v)", tt.name, got, ok, tt.want, tt.wantOK)
+		}
+	}
+}
+
+func TestLoadPerCommandCoverageBadCmdDirsNoPanic(t *testing.T) {
+	dir := t.TempDir()
+	// Malformed directories that used to panic or over-match with fmt.Sscanf.
+	for _, name := range []string{"cmd--1", "cmd-0-bak", "cmd-+0"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info := &ScriptInfo{
+		Name:     "bad",
+		CoverDir: dir,
+		Lines: []ScriptLine{
+			{Number: 1, Text: "exec echo hi", Kind: "command"},
+		},
+	}
+	loadPerCommandCoverage(info)
+	if info.Lines[0].Coverage != nil {
+		t.Errorf("expected no coverage from malformed cmd dirs, got %+v", info.Lines[0].Coverage)
+	}
+}
+
+func TestLoadScriptsSortedPackages(t *testing.T) {
+	root := t.TempDir()
+	scriptsDir := filepath.Join(root, "scripts")
+	covRoot := filepath.Join(root, "cov")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "sorted.txtar"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSyntheticPkgProfile(t, filepath.Join(covRoot, "sorted", "p1"), "example.com/z")
+	writeSyntheticPkgProfile(t, filepath.Join(covRoot, "sorted", "p2"), "example.com/a")
+	writeSyntheticPkgProfile(t, filepath.Join(covRoot, "sorted", "p3"), "example.com/m")
+
+	scripts, err := loadScripts(filepath.Join(scriptsDir, "*.txtar"), nil, covRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := scripts["sorted"]
+	if info == nil {
+		t.Fatal("missing script 'sorted'")
+	}
+	if info.Lines == nil {
+		t.Error("0-line script should have non-nil Lines slice")
+	}
+	want := []string{"example.com/a", "example.com/m", "example.com/z"}
+	if !slices.Equal(info.Packages, want) {
+		t.Errorf("Packages = %v, want sorted %v", info.Packages, want)
 	}
 }
