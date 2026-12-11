@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -172,20 +174,24 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 		return nil, fmt.Errorf("no coverage data to generate")
 	}
 
-	// Create synthetic package metadata
-	packages := make([]covutil.PackageMeta, 0)
+	// Create synthetic package metadata in deterministic order.
+	keys := t.sortedCoverageKeys()
+	packages := make([]covutil.PackageMeta, 0, len(keys))
 	counters := make(map[covutil.PkgFuncKey][]uint32)
 	spanIDs := make(map[string]bool)
 
-	for _, coverage := range t.coverages {
+	for _, covKey := range keys {
+		coverage := t.coverages[covKey]
 		for spanID := range coverage.SpanIDs {
 			spanIDs[spanID] = true
 		}
 		pkgPath := fmt.Sprintf("synthetic/%s/%s", coverage.TestName, coverage.ArtifactName)
 
-		// Create functions for each command line
-		functions := make([]covutil.FuncDesc, 0)
-		for lineNum, command := range coverage.Commands {
+		// Create functions for each command line in ascending line order.
+		lineNums := sortedLineNumbers(coverage.Commands)
+		functions := make([]covutil.FuncDesc, 0, len(lineNums))
+		for _, lineNum := range lineNums {
+			command := coverage.Commands[lineNum]
 			funcName := fmt.Sprintf("line_%d", lineNum)
 
 			// Create a single coverable unit for this line
@@ -232,7 +238,7 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 		packages = append(packages, pkgMeta)
 	}
 
-	// Generate a unique hash for the meta file
+	// Generate a deterministic hash for the meta file over the artifact universe.
 	fileHash := t.generateMetaFileHash()
 
 	// Create the meta file
@@ -324,14 +330,8 @@ func (t *BasicTracker) GetReport() string {
 	totalCommands := 0
 	totalExecuted := 0
 
-	// Sort coverages by artifact name for deterministic output
-	keys := make([]string, 0, len(t.coverages))
-	for key := range t.coverages {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	for _, key := range keys {
+	// Sort coverages by key for deterministic output.
+	for _, key := range t.sortedCoverageKeys() {
 		coverage := t.coverages[key]
 		commandCount := len(coverage.Commands)
 		executedCount := len(coverage.ExecutedLines)
@@ -377,36 +377,71 @@ func (t *BasicTracker) getTestName(artifact string) string {
 	return "synthetic-test"
 }
 
+func (t *BasicTracker) sortedCoverageKeys() []string {
+	keys := make([]string, 0, len(t.coverages))
+	for key := range t.coverages {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sortedLineNumbers(commands map[int]string) []int {
+	lines := make([]int, 0, len(commands))
+	for lineNum := range commands {
+		lines = append(lines, lineNum)
+	}
+	sort.Ints(lines)
+	return lines
+}
+
+func writeHashString(w io.Writer, s string) {
+	var lenBuf [20]byte
+	_, _ = w.Write(strconv.AppendInt(lenBuf[:0], int64(len(s)), 10))
+	_, _ = w.Write([]byte{':'})
+	_, _ = io.WriteString(w, s)
+	_, _ = w.Write([]byte{0})
+}
+
 func (t *BasicTracker) generateMetaFileHash() [16]byte {
 	h := fnv.New128()
 
-	// Add synthetic marker
-	h.Write([]byte("SYNTHETIC_COVERAGE"))
+	// Domain separator for synthetic coverage metadata.
+	_, _ = h.Write([]byte("SYNTHETIC_COVERAGE\x00"))
 
-	// Add current timestamp for uniqueness
-	h.Write([]byte(time.Now().Format(time.RFC3339Nano)))
-
-	// Add coverage content for uniqueness
-	for _, coverage := range t.coverages {
-		h.Write([]byte(coverage.ArtifactName))
-		h.Write([]byte(coverage.TestName))
-		for lineNum, command := range coverage.Commands {
-			h.Write([]byte(fmt.Sprintf("%d:%s", lineNum, command)))
+	// Hash the structural artifact universe (not timestamps or hit counts)
+	// in deterministic sorted order so independent runs over the same
+	// artifacts produce matching MetaFile hashes.
+	var numBuf [20]byte
+	for _, key := range t.sortedCoverageKeys() {
+		coverage := t.coverages[key]
+		writeHashString(h, coverage.ArtifactName)
+		writeHashString(h, coverage.TestName)
+		for _, lineNum := range sortedLineNumbers(coverage.Commands) {
+			_, _ = h.Write(strconv.AppendInt(numBuf[:0], int64(lineNum), 10))
+			_, _ = h.Write([]byte{':'})
+			writeHashString(h, coverage.Commands[lineNum])
 		}
+		_, _ = h.Write([]byte{0})
 	}
 
-	// Convert to [16]byte
-	sum := h.Sum(nil)
 	var hash [16]byte
-	copy(hash[:], sum)
+	copy(hash[:], h.Sum(nil))
 	return hash
 }
 
 func (t *BasicTracker) generateTextProfile() ([]byte, error) {
-	profile := "mode: set\n"
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
-	for _, coverage := range t.coverages {
-		for lineNum, command := range coverage.Commands {
+	var b strings.Builder
+	b.WriteString("mode: set\n")
+
+	for _, key := range t.sortedCoverageKeys() {
+		coverage := t.coverages[key]
+		filePath := fmt.Sprintf("synthetic://%s/%s", coverage.TestName, coverage.ArtifactName)
+		for _, lineNum := range sortedLineNumbers(coverage.Commands) {
+			command := coverage.Commands[lineNum]
 			count := 0
 			if coverage.LineCounts != nil {
 				if c, ok := coverage.LineCounts[lineNum]; ok {
@@ -416,16 +451,13 @@ func (t *BasicTracker) generateTextProfile() ([]byte, error) {
 				count = 1
 			}
 
-			// Create a synthetic file path
-			filePath := fmt.Sprintf("synthetic://%s/%s", coverage.TestName, coverage.ArtifactName)
-
 			// Format: file:startLine.startCol,endLine.endCol numStmt count
-			profile += fmt.Sprintf("%s:%d.1,%d.%d 1 %d\n",
+			fmt.Fprintf(&b, "%s:%d.1,%d.%d 1 %d\n",
 				filePath, lineNum, lineNum, len(command)+1, count)
 		}
 	}
 
-	return []byte(profile), nil
+	return []byte(b.String()), nil
 }
 
 func (t *BasicTracker) generateJSONProfile() ([]byte, error) {
