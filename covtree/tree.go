@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -405,8 +406,7 @@ func (ct *CoverageTree) LoadFromProfile(filename string) error {
 		for k, v := range ct.Metadata {
 			pkg.Metadata[k] = v
 		}
-		ct.Packages[pkgPath] = pkg
-		ct.addToDirectoryTree(pkg)
+		ct.addOrMergePackage(pkg)
 	}
 
 	ct.calculateCoverage()
@@ -575,10 +575,126 @@ func (ct *CoverageTree) loadPod(pod pods.Pod) error {
 			pkg.Functions = append(pkg.Functions, fn)
 		}
 
-		ct.Packages[pkg.ImportPath] = pkg
-		ct.addToDirectoryTree(pkg)
+		ct.addOrMergePackage(pkg)
 	}
 	return nil
+}
+
+func (ct *CoverageTree) addOrMergePackage(pkg *PackageNode) {
+	existing, ok := ct.Packages[pkg.ImportPath]
+	if !ok {
+		ct.Packages[pkg.ImportPath] = pkg
+		ct.addToDirectoryTree(pkg)
+		return
+	}
+	mergePackageNode(existing, pkg)
+}
+
+func mergePackageNode(dst, src *PackageNode) {
+	if dst.Name == "" {
+		dst.Name = src.Name
+	}
+	if dst.ModulePath == "" {
+		dst.ModulePath = src.ModulePath
+	}
+	if dst.MetaFile == "" {
+		dst.MetaFile = src.MetaFile
+	}
+	if len(src.Metadata) > 0 {
+		if dst.Metadata == nil {
+			dst.Metadata = make(map[string]string, len(src.Metadata))
+		}
+		for k, v := range src.Metadata {
+			if dst.Metadata[k] == "" {
+				dst.Metadata[k] = v
+			}
+		}
+	}
+
+	type funcKey struct {
+		file      string
+		name      string
+		isLiteral bool
+		startLine uint32
+		startCol  uint32
+	}
+	makeFuncKey := func(fn *FunctionNode) funcKey {
+		k := funcKey{
+			file:      fn.File,
+			name:      fn.Name,
+			isLiteral: fn.IsLiteral,
+		}
+		if len(fn.Units) > 0 {
+			k.startLine = fn.Units[0].StartLine
+			k.startCol = fn.Units[0].StartCol
+		}
+		return k
+	}
+
+	byKey := make(map[funcKey]*FunctionNode, len(dst.Functions))
+	for _, fn := range dst.Functions {
+		byKey[makeFuncKey(fn)] = fn
+	}
+
+	for _, srcFn := range src.Functions {
+		k := makeFuncKey(srcFn)
+		dstFn, ok := byKey[k]
+		if !ok {
+			dst.Functions = append(dst.Functions, srcFn)
+			byKey[k] = srcFn
+			continue
+		}
+		mergeFunctionUnits(dstFn, srcFn)
+	}
+}
+
+func mergeFunctionUnits(dst, src *FunctionNode) {
+	if len(dst.Units) == len(src.Units) {
+		aligned := true
+		for i := range dst.Units {
+			du, su := dst.Units[i], src.Units[i]
+			if du.StartLine != su.StartLine || du.StartCol != su.StartCol ||
+				du.EndLine != su.EndLine || du.EndCol != su.EndCol {
+				aligned = false
+				break
+			}
+		}
+		if aligned {
+			for i := range dst.Units {
+				dst.Units[i].Count = addUint32Sat(dst.Units[i].Count, src.Units[i].Count)
+				dst.Units[i].Covered = dst.Units[i].Count > 0 || dst.Units[i].Covered || src.Units[i].Covered
+			}
+			return
+		}
+	}
+
+	type unitKey struct {
+		startLine uint32
+		startCol  uint32
+		endLine   uint32
+		endCol    uint32
+	}
+	byUnit := make(map[unitKey]int, len(dst.Units))
+	for i, u := range dst.Units {
+		byUnit[unitKey{u.StartLine, u.StartCol, u.EndLine, u.EndCol}] = i
+	}
+	for _, su := range src.Units {
+		uk := unitKey{su.StartLine, su.StartCol, su.EndLine, su.EndCol}
+		if idx, ok := byUnit[uk]; ok {
+			dst.Units[idx].Count = addUint32Sat(dst.Units[idx].Count, su.Count)
+			dst.Units[idx].Covered = dst.Units[idx].Count > 0 || dst.Units[idx].Covered || su.Covered
+		} else {
+			byUnit[uk] = len(dst.Units)
+			dst.Units = append(dst.Units, su)
+		}
+	}
+}
+
+func addUint32Sat(a, b uint32) uint32 {
+	if a > math.MaxUint32-b {
+		return math.MaxUint32
+	}
+	return a + b
 }
 
 func (ct *CoverageTree) loadCounterFile(filename string, counters map[uint32]map[uint32][]uint32, hash [16]byte, mode coverage.CounterMode) error {
