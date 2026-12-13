@@ -105,11 +105,11 @@ func writePercentReport(w io.Writer, tree *covtree.CoverageTree) error {
 
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
 	for _, pkg := range packages {
-		fmt.Fprintf(tw, "%s\tcoverage: %.1f%% of statements\n",
+		fmt.Fprintf(tw, "%s\tcoverage: %.1f%% of lines\n",
 			pkg.ImportPath, pkg.CoverageRate*100)
 	}
 	summary := tree.Summary()
-	fmt.Fprintf(tw, "total:\tcoverage: %.1f%% of statements\n",
+	fmt.Fprintf(tw, "total:\tcoverage: %.1f%% of lines\n",
 		summary.CoverageRate*100)
 
 	return tw.Flush()

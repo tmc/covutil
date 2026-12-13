@@ -135,7 +135,7 @@ func writeFuncReport(w io.Writer, tree *covtree.CoverageTree) error {
 	}
 
 	summary := tree.Summary()
-	fmt.Fprintf(tw, "total:\t(statements)\t%.1f%%\n", summary.CoverageRate*100)
+	fmt.Fprintf(tw, "total:\t(lines)\t%.1f%%\n", summary.CoverageRate*100)
 
 	return tw.Flush()
 }

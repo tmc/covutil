@@ -56,7 +56,7 @@ func TestWriteFuncReportTotal(t *testing.T) {
 		t.Fatalf("writeFuncReport failed: %v", err)
 	}
 	got := buf.String()
-	if !strings.Contains(got, "total:") || !strings.Contains(got, "(statements)") || !strings.Contains(got, "50.0%") {
+	if !strings.Contains(got, "total:") || !strings.Contains(got, "(lines)") || !strings.Contains(got, "50.0%") {
 		t.Errorf("expected total summary line in func report, got:\n%s", got)
 	}
 }
