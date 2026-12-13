@@ -193,6 +193,9 @@ func (p *ShellScriptParser) IsExecutable(line string) bool {
 		`^while\s+`,                      // while loop
 		`^case\s+`,                       // case statement
 		`^function\s+`,                   // function definition
+		`^\(\(`,                          // arithmetic command
+		`^\[\[\s+`,                       // bash test construct
+		`^\[\s+`,                         // test construct
 	}
 
 	for _, pattern := range patterns {

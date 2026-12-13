@@ -47,8 +47,8 @@ func (p *Parser) ParseScript(content string) map[int]string {
 			continue
 		}
 
-		// Check for here document start
-		if strings.Contains(trimmed, "<<") {
+		// Check for here document start (skip arithmetic commands like (( x = 1 << 4 ))).
+		if !strings.HasPrefix(trimmed, "((") && strings.Contains(trimmed, "<<") {
 			parts := strings.Split(trimmed, "<<")
 			if len(parts) >= 2 {
 				marker := strings.TrimSpace(parts[1])
@@ -101,6 +101,7 @@ func (p *Parser) IsExecutable(line string) bool {
 		`^esac\s*$`,                           // esac statement
 		`^function\s+`,                        // function definition
 		`^[a-zA-Z_][a-zA-Z0-9_]*\s*\(\)\s*\{`, // function definition (alternative syntax)
+		`^\(\(`,                               // bash arithmetic command
 		`^\[\[\s+`,                            // bash test construct
 		`^\[\s+`,                              // test construct
 		`^test\s+`,                            // test command

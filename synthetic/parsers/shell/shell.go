@@ -62,6 +62,7 @@ func (p *Parser) IsExecutable(line string) bool {
 		`^cd\s+`,                         // cd command
 		`^echo\s+`,                       // echo command
 		`^test\s+`,                       // test command
+		`^\(\(`,                          // arithmetic command
 		`^\[\s+`,                         // test construct
 		`^return\s*`,                     // return statement
 		`^exit\s*`,                       // exit statement
