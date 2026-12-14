@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"sort"
+	"strings"
 
 	"github.com/tmc/covutil"
 )
@@ -76,54 +80,40 @@ func runSetOp(kind string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	profiles := make([]*covutil.Profile, 0, len(dirs))
+	dirSets := make([]map[[16]byte]*covutil.Profile, 0, len(dirs))
 	for _, dir := range dirs {
-		p, err := loadMergedProfile(dir)
+		profiles, err := loadDirProfiles(dir)
 		if err != nil {
 			fmt.Fprintf(stderr, "covutil op %s: %v\n", kind, err)
 			return 1
 		}
-		profiles = append(profiles, p)
+		dirSets = append(dirSets, profiles)
 	}
 
-	var (
-		result *covutil.Profile
-		err    error
-	)
-	switch kind {
-	case "union":
-		result, err = covutil.MergeProfiles(profiles...)
-	case "inter":
-		result, err = covutil.IntersectProfiles(profiles...)
-	case "sub":
-		result, err = covutil.SubtractProfile(profiles[0], profiles[1])
-	}
+	results, err := applySetOp(kind, dirSets)
 	if err != nil {
 		fmt.Fprintf(stderr, "covutil op %s: %v\n", kind, err)
 		return 1
 	}
 
 	if *outDir != "" {
-		if err := covutil.WriteProfileToDirectory(*outDir, result); err != nil {
-			fmt.Fprintf(stderr, "covutil op %s: writing output: %v\n", kind, err)
-			return 1
+		for _, result := range results {
+			if err := covutil.WriteProfileToDirectory(*outDir, result); err != nil {
+				fmt.Fprintf(stderr, "covutil op %s: writing output: %v\n", kind, err)
+				return 1
+			}
 		}
 		return 0
 	}
 
-	formatter := covutil.NewFormatter(result.Meta.Mode)
-	if err := formatter.AddPodProfile(&covutil.Pod{Profile: result}); err != nil {
-		fmt.Fprintf(stderr, "covutil op %s: formatting output: %v\n", kind, err)
-		return 1
-	}
-	if err := formatter.WriteTextualReport(stdout, covutil.TextualReportOptions{}); err != nil {
-		fmt.Fprintf(stderr, "covutil op %s: writing output: %v\n", kind, err)
+	if err := writeTextualProfiles(stdout, results); err != nil {
+		fmt.Fprintf(stderr, "covutil op %s: %v\n", kind, err)
 		return 1
 	}
 	return 0
 }
 
-func loadMergedProfile(dir string) (*covutil.Profile, error) {
+func loadDirProfiles(dir string) (map[[16]byte]*covutil.Profile, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -135,12 +125,244 @@ func loadMergedProfile(dir string) (*covutil.Profile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading %s: %w", dir, err)
 	}
-	if len(set.Pods) == 0 {
+
+	var all []*covutil.Profile
+	var collect func([]*covutil.Pod)
+	collect = func(pods []*covutil.Pod) {
+		for _, pod := range pods {
+			if pod == nil {
+				continue
+			}
+			if pod.Profile != nil {
+				all = append(all, pod.Profile)
+			}
+			if len(pod.SubPods) > 0 {
+				collect(pod.SubPods)
+			}
+		}
+	}
+	collect(set.Pods)
+	if len(all) == 0 {
 		return nil, fmt.Errorf("no coverage data found in %s", dir)
 	}
-	merged, err := set.Merge()
-	if err != nil {
-		return nil, fmt.Errorf("merging pods in %s: %w", dir, err)
+
+	grouped := make(map[[16]byte][]*covutil.Profile)
+	for _, p := range all {
+		grouped[p.Meta.FileHash] = append(grouped[p.Meta.FileHash], p)
 	}
-	return merged.Profile, nil
+
+	hashes := make([][16]byte, 0, len(grouped))
+	for h := range grouped {
+		hashes = append(hashes, h)
+	}
+	sortHashes(hashes)
+
+	merged := make(map[[16]byte]*covutil.Profile, len(grouped))
+	for _, h := range hashes {
+		p, err := covutil.MergeProfiles(grouped[h]...)
+		if err != nil {
+			return nil, fmt.Errorf("merging pods in %s: %w", dir, err)
+		}
+		merged[h] = p
+	}
+	if err := checkPackageModeConflicts([]map[[16]byte]*covutil.Profile{merged}); err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	return merged, nil
+}
+
+func applySetOp(kind string, dirSets []map[[16]byte]*covutil.Profile) ([]*covutil.Profile, error) {
+	if err := checkPackageModeConflicts(dirSets); err != nil {
+		return nil, err
+	}
+
+	switch kind {
+	case "union":
+		hashCounts := make(map[[16]byte]int)
+		for _, set := range dirSets {
+			for h := range set {
+				hashCounts[h]++
+			}
+		}
+		for _, set := range dirSets {
+			shared := false
+			for h := range set {
+				if hashCounts[h] >= 2 {
+					shared = true
+					break
+				}
+			}
+			if !shared {
+				return nil, fmt.Errorf("no common coverage metadata across input directories")
+			}
+		}
+
+		hashes := make([][16]byte, 0, len(hashCounts))
+		for h := range hashCounts {
+			hashes = append(hashes, h)
+		}
+		sortHashes(hashes)
+
+		results := make([]*covutil.Profile, 0, len(hashes))
+		for _, h := range hashes {
+			var group []*covutil.Profile
+			for _, set := range dirSets {
+				if p, ok := set[h]; ok {
+					group = append(group, p)
+				}
+			}
+			p, err := covutil.MergeProfiles(group...)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, p)
+		}
+		return results, nil
+
+	case "inter":
+		var common [][16]byte
+		for h := range dirSets[0] {
+			inAll := true
+			for _, set := range dirSets[1:] {
+				if _, ok := set[h]; !ok {
+					inAll = false
+					break
+				}
+			}
+			if inAll {
+				common = append(common, h)
+			}
+		}
+		if len(common) == 0 {
+			return nil, fmt.Errorf("no common coverage metadata across input directories")
+		}
+		sortHashes(common)
+
+		results := make([]*covutil.Profile, 0, len(common))
+		for _, h := range common {
+			group := make([]*covutil.Profile, len(dirSets))
+			for i, set := range dirSets {
+				group[i] = set[h]
+			}
+			p, err := covutil.IntersectProfiles(group...)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, p)
+		}
+		return results, nil
+
+	case "sub":
+		setA, setB := dirSets[0], dirSets[1]
+		shared := false
+		for h := range setA {
+			if _, ok := setB[h]; ok {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			return nil, fmt.Errorf("no common coverage metadata across input directories")
+		}
+
+		hashes := sortedMapHashes(setA)
+		results := make([]*covutil.Profile, 0, len(hashes))
+		for _, h := range hashes {
+			var (
+				p   *covutil.Profile
+				err error
+			)
+			if profB, ok := setB[h]; ok {
+				p, err = covutil.SubtractProfile(setA[h], profB)
+			} else {
+				p, err = covutil.MergeProfiles(setA[h])
+			}
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, p)
+		}
+		return results, nil
+
+	default:
+		return nil, fmt.Errorf("unknown operation %q", kind)
+	}
+}
+
+func checkPackageModeConflicts(dirSets []map[[16]byte]*covutil.Profile) error {
+	pkgModes := make(map[string]map[covutil.CounterMode]bool)
+	for _, set := range dirSets {
+		for _, p := range set {
+			for _, pkg := range p.Meta.Packages {
+				modes := pkgModes[pkg.Path]
+				if modes == nil {
+					modes = make(map[covutil.CounterMode]bool)
+					pkgModes[pkg.Path] = modes
+				}
+				modes[p.Meta.Mode] = true
+			}
+		}
+	}
+
+	var conflicts []string
+	for pkgPath, modes := range pkgModes {
+		if len(modes) > 1 {
+			conflicts = append(conflicts, pkgPath)
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	sort.Strings(conflicts)
+	pkgPath := conflicts[0]
+	modeNames := make([]string, 0, len(pkgModes[pkgPath]))
+	for m := range pkgModes[pkgPath] {
+		modeNames = append(modeNames, m.String())
+	}
+	sort.Strings(modeNames)
+	return fmt.Errorf("package %q has mismatched counter modes: %s", pkgPath, strings.Join(modeNames, ", "))
+}
+
+func writeTextualProfiles(w io.Writer, profiles []*covutil.Profile) error {
+	if len(profiles) == 0 {
+		return fmt.Errorf("no profiles to format")
+	}
+	seen := make(map[covutil.CounterMode]bool)
+	var modeNames []string
+	for _, p := range profiles {
+		if !seen[p.Meta.Mode] {
+			seen[p.Meta.Mode] = true
+			modeNames = append(modeNames, p.Meta.Mode.String())
+		}
+	}
+	if len(modeNames) > 1 {
+		sort.Strings(modeNames)
+		return fmt.Errorf("cannot format mixed counter modes (%s) as a single textual profile; use -o to write binary pods", strings.Join(modeNames, ", "))
+	}
+
+	formatter := covutil.NewFormatter(profiles[0].Meta.Mode)
+	for _, p := range profiles {
+		if err := formatter.AddPodProfile(&covutil.Pod{Profile: p}); err != nil {
+			return fmt.Errorf("formatting output: %w", err)
+		}
+	}
+	if err := formatter.WriteTextualReport(w, covutil.TextualReportOptions{}); err != nil {
+		return fmt.Errorf("writing output: %w", err)
+	}
+	return nil
+}
+
+func sortedMapHashes(m map[[16]byte]*covutil.Profile) [][16]byte {
+	hashes := make([][16]byte, 0, len(m))
+	for h := range m {
+		hashes = append(hashes, h)
+	}
+	sortHashes(hashes)
+	return hashes
+}
+
+func sortHashes(hashes [][16]byte) {
+	slices.SortFunc(hashes, func(a, b [16]byte) int {
+		return bytes.Compare(a[:], b[:])
+	})
 }

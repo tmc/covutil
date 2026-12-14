@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/tmc/covutil"
+	"github.com/tmc/covutil/synthetic"
 )
 
 func fixtureProfile(countsOne, countsTwo []uint32) *covutil.Profile {
@@ -501,5 +502,486 @@ func TestCLIBinaryIntegration(t *testing.T) {
 	exitErr, ok := err.(*exec.ExitError)
 	if !ok || exitErr.ExitCode() != 2 {
 		t.Errorf("covutil op (no subcmd): got err=%v, want exit code 2", err)
+	}
+}
+
+func fixtureProfileWithMode(mode covutil.CounterMode, countsOne, countsTwo []uint32) *covutil.Profile {
+	p := fixtureProfile(countsOne, countsTwo)
+	p.Meta.Mode = mode
+	return p
+}
+
+func syntheticFixtureProfile(mode covutil.CounterMode, counts []uint32) *covutil.Profile {
+	p := &covutil.Profile{
+		Meta: covutil.MetaFile{
+			Mode:        mode,
+			Granularity: covutil.GranularityBlock,
+			Packages: []covutil.PackageMeta{
+				{
+					Path:       "synthetic/e2e/run.sh",
+					Name:       "run_sh",
+					ModulePath: "synthetic",
+					Functions: []covutil.FuncDesc{
+						{
+							PackagePath: "synthetic/e2e/run.sh",
+							FuncName:    "script",
+							SrcFile:     "synthetic/e2e/run.sh",
+							Units: []covutil.CoverableUnit{
+								{StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 20, NumStmt: 1},
+								{StartLine: 3, StartCol: 1, EndLine: 3, EndCol: 20, NumStmt: 1},
+								{StartLine: 4, StartCol: 1, EndLine: 4, EndCol: 20, NumStmt: 1},
+							},
+						},
+					},
+				},
+			},
+		},
+		Counters: make(map[covutil.PkgFuncKey][]uint32),
+	}
+	if counts != nil {
+		p.Counters[covutil.PkgFuncKey{PkgPath: "synthetic/e2e/run.sh", FuncName: "script"}] = counts
+	}
+	return p
+}
+
+func writeFixturePods(t *testing.T, profiles ...*covutil.Profile) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, p := range profiles {
+		if err := covutil.WriteProfileToDirectory(dir, p); err != nil {
+			t.Fatalf("WriteProfileToDirectory: %v", err)
+		}
+	}
+	return dir
+}
+
+func loadProfilesByPkg(t *testing.T, dir string) map[string]*covutil.Profile {
+	t.Helper()
+	set, err := covutil.LoadCoverageSet(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("LoadCoverageSet(%s): %v", dir, err)
+	}
+	byPkg := make(map[string]*covutil.Profile, len(set.Pods))
+	for _, pod := range set.Pods {
+		if pod.Profile == nil || len(pod.Profile.Meta.Packages) == 0 {
+			continue
+		}
+		byPkg[pod.Profile.Meta.Packages[0].Path] = pod.Profile
+	}
+	return byPkg
+}
+
+func makeRealSyntheticPod(t *testing.T, executedLines []int) *covutil.Profile {
+	t.Helper()
+	const script = "#!/bin/sh\necho one\necho two\necho three\n"
+	tracker := synthetic.NewScriptTracker()
+	if err := tracker.ParseAndTrack(script, "deploy.sh", "shell", "e2e"); err != nil {
+		t.Fatalf("ParseAndTrack: %v", err)
+	}
+	for _, line := range executedLines {
+		tracker.TrackExecution("deploy.sh", "e2e", line)
+	}
+	pod, err := tracker.GeneratePod()
+	if err != nil {
+		t.Fatalf("GeneratePod: %v", err)
+	}
+	return pod.Profile
+}
+
+func TestOpMixedGoAndSyntheticPods(t *testing.T) {
+	keyOne := covutil.PkgFuncKey{PkgPath: "example.org/one", FuncName: "F"}
+	keyTwo := covutil.PkgFuncKey{PkgPath: "example.org/two", FuncName: "G"}
+	keySynth := covutil.PkgFuncKey{PkgPath: "synthetic/e2e/run.sh", FuncName: "script"}
+
+	t.Run("mixed atomic go and set synthetic with -o", func(t *testing.T) {
+		dirA := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{5, 3, 0}, []uint32{2, 0}),
+			syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 1, 0}),
+		)
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{2, 0, 4}, []uint32{0, 6}),
+			syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 0, 1}),
+		)
+
+		t.Run("union", func(t *testing.T) {
+			outDir := filepath.Join(t.TempDir(), "union-mixed")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", "union", "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d, stderr: %s", code, stderr.String())
+			}
+			got := loadProfilesByPkg(t, outDir)
+			if len(got) != 2 {
+				t.Fatalf("got %d pods, want 2", len(got))
+			}
+			goProf := got["example.org/one"]
+			if goProf.Meta.Mode != covutil.ModeAtomic {
+				t.Errorf("go mode = %s, want atomic", goProf.Meta.Mode)
+			}
+			if !reflect.DeepEqual(goProf.Counters[keyOne], []uint32{7, 3, 4}) {
+				t.Errorf("union go keyOne = %v, want [7 3 4]", goProf.Counters[keyOne])
+			}
+			if !reflect.DeepEqual(goProf.Counters[keyTwo], []uint32{2, 6}) {
+				t.Errorf("union go keyTwo = %v, want [2 6]", goProf.Counters[keyTwo])
+			}
+			synthProf := got["synthetic/e2e/run.sh"]
+			if synthProf.Meta.Mode != covutil.ModeSet {
+				t.Errorf("synth mode = %s, want set", synthProf.Meta.Mode)
+			}
+			if !reflect.DeepEqual(synthProf.Counters[keySynth], []uint32{1, 1, 1}) {
+				t.Errorf("union synth = %v, want [1 1 1]", synthProf.Counters[keySynth])
+			}
+		})
+
+		t.Run("inter", func(t *testing.T) {
+			outDir := filepath.Join(t.TempDir(), "inter-mixed")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", "inter", "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d, stderr: %s", code, stderr.String())
+			}
+			got := loadProfilesByPkg(t, outDir)
+			if len(got) != 2 {
+				t.Fatalf("got %d pods, want 2", len(got))
+			}
+			if !reflect.DeepEqual(got["example.org/one"].Counters[keyOne], []uint32{2, 0, 0}) {
+				t.Errorf("inter go keyOne = %v, want [2 0 0]", got["example.org/one"].Counters[keyOne])
+			}
+			if !reflect.DeepEqual(got["synthetic/e2e/run.sh"].Counters[keySynth], []uint32{1, 0, 0}) {
+				t.Errorf("inter synth = %v, want [1 0 0]", got["synthetic/e2e/run.sh"].Counters[keySynth])
+			}
+		})
+
+		t.Run("sub", func(t *testing.T) {
+			outDir := filepath.Join(t.TempDir(), "sub-mixed")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", "sub", "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d, stderr: %s", code, stderr.String())
+			}
+			got := loadProfilesByPkg(t, outDir)
+			if len(got) != 2 {
+				t.Fatalf("got %d pods, want 2", len(got))
+			}
+			if !reflect.DeepEqual(got["example.org/one"].Counters[keyOne], []uint32{0, 3, 0}) {
+				t.Errorf("sub go keyOne = %v, want [0 3 0]", got["example.org/one"].Counters[keyOne])
+			}
+			if !reflect.DeepEqual(got["example.org/one"].Counters[keyTwo], []uint32{2, 0}) {
+				t.Errorf("sub go keyTwo = %v, want [2 0]", got["example.org/one"].Counters[keyTwo])
+			}
+			if !reflect.DeepEqual(got["synthetic/e2e/run.sh"].Counters[keySynth], []uint32{0, 1, 0}) {
+				t.Errorf("sub synth = %v, want [0 1 0]", got["synthetic/e2e/run.sh"].Counters[keySynth])
+			}
+
+			// Pipe op sub output directly into covutil query --span for both Go and synthetic files.
+			stdout.Reset()
+			stderr.Reset()
+			if code := run([]string{"query", "--span", "f.go:10-12,f.go:14-16,run.sh:2-2,run.sh:3-3", "-json", outDir}, &stdout, &stderr); code != 0 {
+				t.Fatalf("query exit %d, stderr: %s", code, stderr.String())
+			}
+			var qres spanQueryResult
+			if err := json.Unmarshal(stdout.Bytes(), &qres); err != nil {
+				t.Fatalf("unmarshal query json: %v", err)
+			}
+			want := []spanResult{
+				{File: "f.go", StartLine: 10, EndLine: 12, Covered: false, HitCount: 0},
+				{File: "f.go", StartLine: 14, EndLine: 16, Covered: true, HitCount: 3},
+				{File: "run.sh", StartLine: 2, EndLine: 2, Covered: false, HitCount: 0},
+				{File: "run.sh", StartLine: 3, EndLine: 3, Covered: true, HitCount: 1},
+			}
+			if !reflect.DeepEqual(qres.Spans, want) {
+				t.Errorf("query after sub:\n got: %+v\nwant: %+v", qres.Spans, want)
+			}
+		})
+	})
+
+	t.Run("real synthetic.ScriptTracker pod paired with atomic go pod", func(t *testing.T) {
+		dirA := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{4, 1, 0}, []uint32{1, 0}),
+			makeRealSyntheticPod(t, []int{2, 3}),
+		)
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{2, 0, 3}, []uint32{0, 2}),
+			makeRealSyntheticPod(t, []int{2, 4}),
+		)
+		for _, op := range []string{"union", "inter", "sub"} {
+			outDir := filepath.Join(t.TempDir(), "real-"+op)
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", op, "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+				t.Fatalf("op %s exit %d, stderr: %s", op, code, stderr.String())
+			}
+			got := loadProfilesByPkg(t, outDir)
+			if len(got) != 2 {
+				t.Fatalf("op %s: got %d pods, want 2", op, len(got))
+			}
+		}
+	})
+
+	t.Run("same mode go and synthetic pods emit unified textual output", func(t *testing.T) {
+		dirA := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{5, 3, 0}, []uint32{2, 0}),
+			syntheticFixtureProfile(covutil.ModeAtomic, []uint32{2, 1, 0}),
+		)
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{2, 0, 4}, []uint32{0, 6}),
+			syntheticFixtureProfile(covutil.ModeAtomic, []uint32{3, 0, 4}),
+		)
+		for _, tc := range []struct {
+			op         string
+			wantGo     string
+			wantSynth  string
+		}{
+			{"union", "example.org/one/f.go:10.1,12.2 1 7", "synthetic/e2e/run.sh:2.1,2.20 1 5"},
+			{"inter", "example.org/one/f.go:10.1,12.2 1 2", "synthetic/e2e/run.sh:2.1,2.20 1 2"},
+			{"sub", "example.org/one/f.go:14.1,16.2 2 3", "synthetic/e2e/run.sh:3.1,3.20 1 1"},
+		} {
+			t.Run(tc.op, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				if code := run([]string{"op", tc.op, dirA, dirB}, &stdout, &stderr); code != 0 {
+					t.Fatalf("op %s exit %d, stderr: %s", tc.op, code, stderr.String())
+				}
+				out := stdout.String()
+				if !strings.HasPrefix(out, "mode: atomic\n") {
+					t.Errorf("op %s: want mode: atomic header, got:\n%s", tc.op, out)
+				}
+				if !strings.Contains(out, tc.wantGo) {
+					t.Errorf("op %s: missing Go line %q in:\n%s", tc.op, tc.wantGo, out)
+				}
+				if !strings.Contains(out, tc.wantSynth) {
+					t.Errorf("op %s: missing synthetic line %q in:\n%s", tc.op, tc.wantSynth, out)
+				}
+			})
+		}
+	})
+
+	t.Run("partial pod overlap across dirs", func(t *testing.T) {
+		dirA := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{5, 3, 0}, []uint32{2, 0}),
+			syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 1, 0}),
+		)
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{2, 0, 4}, []uint32{0, 6}),
+		)
+
+		// union preserves synthetic from dirA alongside merged Go pod.
+		unionOut := filepath.Join(t.TempDir(), "union-partial")
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"op", "union", "-o", unionOut, dirA, dirB}, &stdout, &stderr); code != 0 {
+			t.Fatalf("union exit %d, stderr: %s", code, stderr.String())
+		}
+		gotUnion := loadProfilesByPkg(t, unionOut)
+		if len(gotUnion) != 2 {
+			t.Fatalf("union partial: got %d pods, want 2", len(gotUnion))
+		}
+		if !reflect.DeepEqual(gotUnion["synthetic/e2e/run.sh"].Counters[keySynth], []uint32{1, 1, 0}) {
+			t.Errorf("union partial synth = %v, want [1 1 0]", gotUnion["synthetic/e2e/run.sh"].Counters[keySynth])
+		}
+
+		// inter retains only Go pod present in both dirs.
+		interOut := filepath.Join(t.TempDir(), "inter-partial")
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"op", "inter", "-o", interOut, dirA, dirB}, &stdout, &stderr); code != 0 {
+			t.Fatalf("inter exit %d, stderr: %s", code, stderr.String())
+		}
+		gotInter := loadProfilesByPkg(t, interOut)
+		if len(gotInter) != 1 || gotInter["example.org/one"] == nil {
+			t.Fatalf("inter partial: got pods %v, want only example.org/one", gotInter)
+		}
+
+		// sub preserves synthetic pod from dirA since dirB did not cover it.
+		subOut := filepath.Join(t.TempDir(), "sub-partial")
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"op", "sub", "-o", subOut, dirA, dirB}, &stdout, &stderr); code != 0 {
+			t.Fatalf("sub exit %d, stderr: %s", code, stderr.String())
+		}
+		gotSub := loadProfilesByPkg(t, subOut)
+		if len(gotSub) != 2 {
+			t.Fatalf("sub partial: got %d pods, want 2", len(gotSub))
+		}
+		if !reflect.DeepEqual(gotSub["synthetic/e2e/run.sh"].Counters[keySynth], []uint32{1, 1, 0}) {
+			t.Errorf("sub partial synth = %v, want [1 1 0]", gotSub["synthetic/e2e/run.sh"].Counters[keySynth])
+		}
+	})
+
+	t.Run("nested subdirs with repeated meta hash plus synthetic pod", func(t *testing.T) {
+		dirA := t.TempDir()
+		if err := covutil.WriteProfileToDirectory(filepath.Join(dirA, "run1"), fixtureProfileWithMode(covutil.ModeAtomic, []uint32{2, 1, 0}, []uint32{1, 0})); err != nil {
+			t.Fatal(err)
+		}
+		if err := covutil.WriteProfileToDirectory(filepath.Join(dirA, "run2"), fixtureProfileWithMode(covutil.ModeAtomic, []uint32{3, 2, 0}, []uint32{1, 0})); err != nil {
+			t.Fatal(err)
+		}
+		if err := covutil.WriteProfileToDirectory(filepath.Join(dirA, "synth"), syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 1, 0})); err != nil {
+			t.Fatal(err)
+		}
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{1, 0, 4}, []uint32{0, 2}),
+			syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 0, 1}),
+		)
+
+		outDir := filepath.Join(t.TempDir(), "sub-nested")
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"op", "sub", "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+			t.Fatalf("sub nested exit %d, stderr: %s", code, stderr.String())
+		}
+		got := loadProfilesByPkg(t, outDir)
+		// dirA merged go counters = [5, 3, 0], dirB = [1, 0, 4] -> sub = [0, 3, 0].
+		if !reflect.DeepEqual(got["example.org/one"].Counters[keyOne], []uint32{0, 3, 0}) {
+			t.Errorf("sub nested go keyOne = %v, want [0 3 0]", got["example.org/one"].Counters[keyOne])
+		}
+		if !reflect.DeepEqual(got["synthetic/e2e/run.sh"].Counters[keySynth], []uint32{0, 1, 0}) {
+			t.Errorf("sub nested synth = %v, want [0 1 0]", got["synthetic/e2e/run.sh"].Counters[keySynth])
+		}
+	})
+}
+
+func TestOpMixedCounterModes(t *testing.T) {
+	t.Run("textual output rejects mixed modes across layers with clear error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			goMode   covutil.CounterMode
+			wantText string
+		}{
+			{"atomic+set", covutil.ModeAtomic, "atomic, set"},
+			{"count+set", covutil.ModeCount, "count, set"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dirA := writeFixturePods(t,
+					fixtureProfileWithMode(tc.goMode, []uint32{5, 3, 0}, []uint32{2, 0}),
+					syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 1, 0}),
+				)
+				dirB := writeFixturePods(t,
+					fixtureProfileWithMode(tc.goMode, []uint32{2, 0, 4}, []uint32{0, 6}),
+					syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 0, 1}),
+				)
+				for _, op := range []string{"union", "inter", "sub"} {
+					// Binary output with -o must succeed.
+					outDir := filepath.Join(t.TempDir(), op)
+					var stdout, stderr bytes.Buffer
+					if code := run([]string{"op", op, "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 0 {
+						t.Fatalf("op %s -o (%s): exit %d, stderr: %s", op, tc.name, code, stderr.String())
+					}
+
+					// Textual output without -o must fail cleanly with an explicit error.
+					stdout.Reset()
+					stderr.Reset()
+					if code := run([]string{"op", op, dirA, dirB}, &stdout, &stderr); code != 1 {
+						t.Fatalf("op %s stdout (%s): exit %d, want 1\nstdout: %s\nstderr: %s", op, tc.name, code, stdout.String(), stderr.String())
+					}
+					errMsg := stderr.String()
+					if !strings.Contains(errMsg, tc.wantText) || !strings.Contains(errMsg, "-o") {
+						t.Errorf("op %s stdout (%s): stderr = %q, want mention of %q and -o", op, tc.name, errMsg, tc.wantText)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("same package with mismatched modes across dirs fails cleanly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			modeA    covutil.CounterMode
+			modeB    covutil.CounterMode
+			wantText string
+		}{
+			{"atomic vs set", covutil.ModeAtomic, covutil.ModeSet, "atomic, set"},
+			{"count vs set", covutil.ModeCount, covutil.ModeSet, "count, set"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dirA := writeFixturePod(t, fixtureProfileWithMode(tc.modeA, []uint32{3, 0, 1}, []uint32{1, 0}))
+				dirB := writeFixturePod(t, fixtureProfileWithMode(tc.modeB, []uint32{1, 1, 0}, []uint32{0, 1}))
+				for _, op := range []string{"union", "inter", "sub"} {
+					outDir := filepath.Join(t.TempDir(), op)
+					var stdout, stderr bytes.Buffer
+					if code := run([]string{"op", op, "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 1 {
+						t.Fatalf("op %s (%s): exit %d, want 1\nstderr: %s", op, tc.name, code, stderr.String())
+					}
+					if !strings.Contains(stderr.String(), tc.wantText) {
+						t.Errorf("op %s (%s): stderr = %q, want %q", op, tc.name, stderr.String(), tc.wantText)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("multi-pod dirs with mode conflict on synthetic layer fail cleanly", func(t *testing.T) {
+		dirA := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{5, 0, 0}, []uint32{1, 0}),
+			syntheticFixtureProfile(covutil.ModeAtomic, []uint32{2, 0, 0}),
+		)
+		dirB := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{1, 2, 0}, []uint32{0, 1}),
+			syntheticFixtureProfile(covutil.ModeSet, []uint32{1, 1, 0}),
+		)
+		for _, op := range []string{"union", "inter", "sub"} {
+			outDir := filepath.Join(t.TempDir(), op)
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", op, "-o", outDir, dirA, dirB}, &stdout, &stderr); code != 1 {
+				t.Fatalf("op %s: exit %d, want 1\nstderr: %s", op, code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "synthetic/e2e/run.sh") || !strings.Contains(stderr.String(), "atomic, set") {
+				t.Errorf("op %s: stderr = %q, want package name and mode conflict", op, stderr.String())
+			}
+		}
+	})
+
+	t.Run("single dir containing conflicting modes for same package fails cleanly", func(t *testing.T) {
+		dirMixed := writeFixturePods(t,
+			fixtureProfileWithMode(covutil.ModeAtomic, []uint32{3, 0, 0}, []uint32{1, 0}),
+			fixtureProfileWithMode(covutil.ModeSet, []uint32{1, 1, 0}, []uint32{0, 1}),
+		)
+		dirOK := writeFixturePod(t, fixtureProfileWithMode(covutil.ModeAtomic, []uint32{1, 0, 0}, []uint32{0, 0}))
+		for _, op := range []string{"union", "inter", "sub"} {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"op", op, dirMixed, dirOK}, &stdout, &stderr); code != 1 {
+				t.Fatalf("op %s: exit %d, want 1\nstderr: %s", op, code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "atomic, set") {
+				t.Errorf("op %s: stderr = %q, want mode conflict", op, stderr.String())
+			}
+		}
+	})
+}
+
+func TestOpEmptyInputDirs(t *testing.T) {
+	dirA := writeFixturePod(t, fixtureProfile([]uint32{5, 0, 1}, []uint32{2, 0}))
+	emptyDir1 := t.TempDir()
+	emptyDir2 := t.TempDir()
+
+	// Directory with non-coverage files and an empty subdir only.
+	nonCovDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonCovDir, "README.txt"), []byte("not coverage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(nonCovDir, "empty-sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		dirs []string
+	}{
+		{"valid then empty", []string{dirA, emptyDir1}},
+		{"empty then valid", []string{emptyDir1, dirA}},
+		{"both empty", []string{emptyDir1, emptyDir2}},
+		{"valid then non-coverage dir", []string{dirA, nonCovDir}},
+	}
+
+	for _, op := range []string{"union", "inter", "sub"} {
+		for _, tc := range cases {
+			t.Run(op+"/"+tc.name, func(t *testing.T) {
+				outDir := filepath.Join(t.TempDir(), "should-not-exist")
+				args := append([]string{"op", op, "-o", outDir}, tc.dirs...)
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr); code != 1 {
+					t.Fatalf("run(%v) = %d, want 1\nstdout: %s\nstderr: %s", args, code, stdout.String(), stderr.String())
+				}
+				if !strings.Contains(stderr.String(), "no coverage data found") {
+					t.Errorf("run(%v): stderr = %q, want 'no coverage data found'", args, stderr.String())
+				}
+				if _, err := os.Stat(outDir); !os.IsNotExist(err) {
+					t.Errorf("output directory %s should not be created on error", outDir)
+				}
+			})
+		}
 	}
 }
