@@ -78,6 +78,7 @@ type BasicTracker struct {
 	coverages map[string]*Coverage
 	enabled   bool
 	labels    map[string]string
+	mode      covutil.CounterMode
 }
 
 // NewBasicTracker creates a new BasicTracker instance
@@ -111,6 +112,40 @@ func WithLabels(labels map[string]string) Option {
 func WithEnabled(enabled bool) Option {
 	return func(t *BasicTracker) {
 		t.enabled = enabled
+	}
+}
+
+// WithCounterMode configures the coverage counter mode (such as covutil.ModeSet,
+// covutil.ModeCount, or covutil.ModeAtomic) used when generating pods and text
+// profiles. The zero value defaults to covutil.ModeSet.
+func WithCounterMode(mode covutil.CounterMode) Option {
+	return func(t *BasicTracker) {
+		t.mode = mode
+	}
+}
+
+// SetCounterMode sets the coverage counter mode used by GeneratePod and
+// GenerateProfile. Passing the zero value (covutil.ModeInvalid) resets the mode
+// to the default covutil.ModeSet.
+func (t *BasicTracker) SetCounterMode(mode covutil.CounterMode) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.mode = mode
+}
+
+func (t *BasicTracker) effectiveMode() covutil.CounterMode {
+	if t.mode == covutil.ModeInvalid {
+		return covutil.ModeSet
+	}
+	return t.mode
+}
+
+func validateCounterMode(mode covutil.CounterMode) error {
+	switch mode {
+	case covutil.ModeSet, covutil.ModeCount, covutil.ModeAtomic:
+		return nil
+	default:
+		return fmt.Errorf("unsupported counter mode: %v", mode)
 	}
 }
 
@@ -238,6 +273,11 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 		packages = append(packages, pkgMeta)
 	}
 
+	mode := t.effectiveMode()
+	if err := validateCounterMode(mode); err != nil {
+		return nil, err
+	}
+
 	// Generate a deterministic hash for the meta file over the artifact universe.
 	fileHash := t.generateMetaFileHash()
 
@@ -245,7 +285,7 @@ func (t *BasicTracker) GeneratePod() (*covutil.Pod, error) {
 	metaFile := covutil.MetaFile{
 		FilePath:    "synthetic_coverage",
 		FileHash:    fileHash,
-		Mode:        covutil.ModeSet,
+		Mode:        mode,
 		Granularity: covutil.GranularityBlock,
 		Packages:    packages,
 	}
@@ -407,7 +447,13 @@ func (t *BasicTracker) generateMetaFileHash() [16]byte {
 	h := fnv.New128()
 
 	// Domain separator for synthetic coverage metadata.
+	// Keep ModeSet identical to the historical hash; fold non-default
+	// counter modes into the hash so pods with different modes never
+	// collide on MetaFile.FileHash.
 	_, _ = h.Write([]byte("SYNTHETIC_COVERAGE\x00"))
+	if mode := t.effectiveMode(); mode != covutil.ModeSet {
+		writeHashString(h, "mode:"+mode.String())
+	}
 
 	// Hash the structural artifact universe (not timestamps or hit counts)
 	// in deterministic sorted order so independent runs over the same
@@ -434,8 +480,13 @@ func (t *BasicTracker) generateTextProfile() ([]byte, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
+	mode := t.effectiveMode()
+	if err := validateCounterMode(mode); err != nil {
+		return nil, err
+	}
+
 	var b strings.Builder
-	b.WriteString("mode: set\n")
+	fmt.Fprintf(&b, "mode: %s\n", mode.String())
 
 	for _, key := range t.sortedCoverageKeys() {
 		coverage := t.coverages[key]

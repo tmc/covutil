@@ -654,6 +654,20 @@
 //		t.Logf("Distributed coverage: %s", report)
 //	}
 //
+// # Meta Hash Stability
+//
+// Each synthetic artifact is emitted under the package path
+// "synthetic/<testName>/<artifactName>", and the generated MetaFile.FileHash is
+// computed over that testName, artifactName, the parsed command lines, and the
+// counter mode (when non-default). Multi-seed or multi-run collectors that want
+// synthetic pods to share metadata and merge cleanly should pass a constant
+// testName across seeds rather than embedding per-seed identifiers in testName.
+//
+// When combining synthetic pods with Go coverage pods collected under -race
+// (covutil.ModeAtomic), configure the tracker with
+// synthetic.WithCounterMode(covutil.ModeAtomic) or tracker.SetCounterMode so
+// the emitted pod mode and meta hash match the Go pods.
+//
 // # Best Practices
 //
 // ## Test Organization

@@ -6,8 +6,28 @@ import (
 	"strings"
 )
 
-// Parser handles bash scripts with extended bash-specific features
-type Parser struct{}
+// Parser handles bash scripts with extended bash-specific features.
+type Parser struct {
+	// TraceableOnly excludes structural keywords and function definition headers
+	// that bash -x (xtrace) never traces (else, fi, do, done, esac, then, }, and
+	// function headers such as "foo() {" or "function foo").
+	TraceableOnly bool
+}
+
+var untraceablePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^(else|fi|do|done|esac|then|\})(\s+#.*)?$`),
+	regexp.MustCompile(`^function\s+[a-zA-Z_][a-zA-Z0-9_-]*(\s*\(\))?\s*\{?\s*(#.*)?$`),
+	regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*\s*\(\)\s*\{?\s*(#.*)?$`),
+}
+
+func isUntraceable(line string) bool {
+	for _, re := range untraceablePatterns {
+		if re.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
 
 // Name returns the parser name
 func (p *Parser) Name() string {
@@ -83,8 +103,13 @@ func (p *Parser) IsExecutable(line string) bool {
 		return false
 	}
 
+	if p.TraceableOnly && isUntraceable(strings.TrimSpace(line)) {
+		return false
+	}
+
 	// Bash-specific patterns (more comprehensive than shell)
 	patterns := []string{
+		`^:(\s|$|;)`,                          // POSIX/bash : builtin (no-op / parameter expansion)
 		`^[a-zA-Z_][a-zA-Z0-9_]*\s*=`,         // Variable assignment
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*\s+`,      // Command with arguments
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*$`,        // Simple command

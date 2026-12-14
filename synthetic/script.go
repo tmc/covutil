@@ -1,9 +1,12 @@
 package synthetic
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tmc/covutil/synthetic/parsers"
@@ -53,12 +56,19 @@ func (st *ScriptTracker) RegisterParser(scriptType string, parser parsers.Parser
 	_ = st.registry.Register(parser)
 }
 
-// ParseAndTrack parses a script and sets up tracking for its executable lines
+// ParseAndTrack parses a script and sets up tracking for its executable lines.
+//
+// The synthetic package path ("synthetic/<testName>/<scriptName>") and meta
+// file hash both include testName. Multi-seed or multi-run collectors that want
+// pods to share metadata should pass a constant testName across seeds.
 func (st *ScriptTracker) ParseAndTrack(scriptContent, scriptName, scriptType, testName string) error {
 	return st.ParseAndTrackContext(context.Background(), scriptContent, scriptName, scriptType, testName)
 }
 
 // ParseAndTrackContext parses a script and sets up tracking for its executable lines.
+//
+// Like ParseAndTrack, testName is included in the synthetic package path and
+// meta file hash; pass a constant testName across seeds to share metadata.
 func (st *ScriptTracker) ParseAndTrackContext(ctx context.Context, scriptContent, scriptName, scriptType, testName string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -146,6 +156,131 @@ func (st *ScriptTracker) TrackExecutionContext(ctx context.Context, scriptName, 
 	}
 }
 
+// TrackExecutionStrict records that a specific line in a script was executed.
+// Unlike TrackExecution, it returns an error when scriptName/testName is not
+// registered or when lineNumber is not in the parsed command set.
+func (st *ScriptTracker) TrackExecutionStrict(scriptName, testName string, lineNumber int) error {
+	return st.TrackExecutionStrictContext(context.Background(), scriptName, testName, lineNumber)
+}
+
+// TrackExecutionStrictContext records that a specific line in a script was executed.
+// Unlike TrackExecutionContext, it returns an error when ctx is done, when
+// scriptName/testName is not registered, or when lineNumber is not in the parsed
+// command set.
+func (st *ScriptTracker) TrackExecutionStrictContext(ctx context.Context, scriptName, testName string, lineNumber int) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	spanID, hasSpanID := SpanIDFromContext(ctx)
+	key := fmt.Sprintf("%s:%s", testName, scriptName)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	coverage, exists := st.coverages[key]
+	if !exists {
+		return fmt.Errorf("unknown script %q for test %q", scriptName, testName)
+	}
+	if _, ok := coverage.Commands[lineNumber]; !ok {
+		return fmt.Errorf("line %d is not a parsed command in %q (test %q)", lineNumber, scriptName, testName)
+	}
+	if hasSpanID {
+		addCoverageSpanID(coverage, spanID)
+	}
+	coverage.ExecutedLines[lineNumber] = true
+	return nil
+}
+
+// ParseXtrace parses bash -x output formatted with PS4='+:${LINENO}: ' and
+// returns the traced 1-based line numbers in order of appearance. Lines that do
+// not start with one or more '+' characters followed by ':<lineno>:' are ignored.
+func ParseXtrace(r io.Reader) ([]int, error) {
+	if r == nil {
+		return nil, fmt.Errorf("parse xtrace: nil reader")
+	}
+	br := bufio.NewReader(r)
+	var lines []int
+	for {
+		line, err := br.ReadString('\n')
+		if len(line) > 0 {
+			if lineNum, ok := parseXtraceLine(line); ok {
+				lines = append(lines, lineNum)
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return lines, nil
+			}
+			return lines, fmt.Errorf("parse xtrace: %w", err)
+		}
+	}
+}
+
+func parseXtraceLine(line string) (int, bool) {
+	i := 0
+	for i < len(line) && line[i] == '+' {
+		i++
+	}
+	if i == 0 || i >= len(line) || line[i] != ':' {
+		return 0, false
+	}
+	i++ // skip ':'
+	start := i
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == start || i >= len(line) || line[i] != ':' {
+		return 0, false
+	}
+	n, err := strconv.Atoi(line[start:i])
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// TrackXtrace parses bash -x output formatted with PS4='+:${LINENO}: ' from r
+// and records each traced line via TrackExecutionStrict. It returns an error if
+// reading r fails, if scriptName/testName is unknown, or if any traced line is
+// not in the parsed command set.
+func (st *ScriptTracker) TrackXtrace(scriptName, testName string, r io.Reader) error {
+	return st.TrackXtraceContext(context.Background(), scriptName, testName, r)
+}
+
+// TrackXtraceContext parses bash -x output formatted with PS4='+:${LINENO}: '
+// from r and records each traced line via TrackExecutionStrictContext.
+func (st *ScriptTracker) TrackXtraceContext(ctx context.Context, scriptName, testName string, r io.Reader) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lines, err := ParseXtrace(r)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		key := fmt.Sprintf("%s:%s", testName, scriptName)
+		st.mu.RLock()
+		_, exists := st.coverages[key]
+		st.mu.RUnlock()
+		if !exists {
+			return fmt.Errorf("unknown script %q for test %q", scriptName, testName)
+		}
+		return nil
+	}
+	for _, lineNum := range lines {
+		if err := st.TrackExecutionStrictContext(ctx, scriptName, testName, lineNum); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ShellScriptParser handles shell/bash scripts
 type ShellScriptParser struct{}
 
@@ -185,6 +320,7 @@ func (p *ShellScriptParser) IsExecutable(line string) bool {
 
 	// Basic patterns for shell commands
 	patterns := []string{
+		`^:(\s|$|;)`,                     // POSIX : builtin (no-op / parameter expansion)
 		`^[a-zA-Z_][a-zA-Z0-9_]*\s*=`,    // Variable assignment
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*\s+`, // Command with arguments
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*$`,   // Simple command

@@ -50,6 +50,7 @@ func (p *Parser) IsExecutable(line string) bool {
 
 	// Basic patterns for shell commands
 	patterns := []string{
+		`^:(\s|$|;)`,                     // POSIX : builtin (no-op / parameter expansion)
 		`^[a-zA-Z_][a-zA-Z0-9_]*\s*=`,    // Variable assignment
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*\s+`, // Command with arguments
 		`^[a-zA-Z_][a-zA-Z0-9_./\-]*$`,   // Simple command
