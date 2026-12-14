@@ -44,8 +44,8 @@ go run testprogram.go functions.go coverage_json.go coverage_parser.go demo_json
 ### Direct Tool Usage
 ```bash
 # Run API tests directly
-cd cmd/test-apis && go run test_highlevel_api.go
-cd cmd/test-apis && go run test_simple_api.go
+cd cmd/test-apis && go run . highlevel
+cd cmd/test-apis && go run . simple
 
 # Run synthetic demo directly
 cd cmd/synthetic-demo && go run synthetic_proper.go

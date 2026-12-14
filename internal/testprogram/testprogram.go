@@ -110,13 +110,13 @@ func handleChoice(choice int) {
 func runHighLevelAPITests() {
 	fmt.Println("\n=== Running High-Level API Tests ===")
 	fmt.Println("This would run the high-level API tests.")
-	fmt.Println("To run this functionality, use: go run cmd/test-apis/test_highlevel_api.go")
+	fmt.Println("To run this functionality, use: cd cmd/test-apis && go run . highlevel")
 }
 
 func runSimpleAPITests() {
 	fmt.Println("\n=== Running Simple API Tests ===")
 	fmt.Println("This would run the simple API tests.")
-	fmt.Println("To run this functionality, use: go run cmd/test-apis/test_simple_api.go")
+	fmt.Println("To run this functionality, use: cd cmd/test-apis && go run . simple")
 }
 
 func runSyntheticDemo() {

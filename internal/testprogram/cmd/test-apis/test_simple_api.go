@@ -8,7 +8,7 @@ import (
 	"github.com/tmc/covutil"
 )
 
-func main() {
+func runSimpleAPI() {
 	fmt.Println("=== Testing Simplified Coverage API ===")
 
 	// Test reading from existing coverage directory

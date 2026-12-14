@@ -9,7 +9,7 @@ import (
 	"github.com/tmc/covutil"
 )
 
-func main() {
+func runHighLevelAPI() {
 	fmt.Println("=== Testing High-Level Coverage API ===")
 
 	// Test reading existing coverage data
