@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -48,8 +47,7 @@ func addCoverageFile(output *os.File, filename string) {
 }
 
 func addSyntheticCoverage(output *os.File) {
-	cwd, _ := os.Getwd()
-	scriptPath := filepath.Join(cwd, "testdata", "TestSyntheticCoverage_synthetic_test.txt")
+	const scriptPath = "github.com/tmc/covutil/internal/testprogram/scripttest_integration/testdata/TestSyntheticCoverage_synthetic_test.txt"
 	
 	// Add synthetic coverage lines (some executed, some not)
 	lines := []struct {
